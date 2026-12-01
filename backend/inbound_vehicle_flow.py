@@ -61,6 +61,14 @@ class InboundPlanItem(BaseModel):
 class InboundLoadCreate(BaseModel):
     poId: str
     items: list[InboundPlanItem] = Field(min_length=1)
+    polisi: str
+    driver: str = ""
+    keterangan: str = ""
+    weighingForm: bool = False
+    grossWeight: float = Field(default=0, ge=0)
+    grossMin: float = Field(default=0, ge=0)
+    grossMax: float = Field(default=0, ge=0)
+    unloadingFeeChargeMode: str = "PENGIRIM"
 
 
 class PurchaseOrderQuantityCorrectionItem(BaseModel):
@@ -71,14 +79,6 @@ class PurchaseOrderQuantityCorrectionItem(BaseModel):
 class PurchaseOrderQuantityCorrectionInput(BaseModel):
     items: list[PurchaseOrderQuantityCorrectionItem] = Field(min_length=1)
     reason: str = Field(min_length=3, max_length=500)
-    polisi: str
-    driver: str = ""
-    keterangan: str = ""
-    weighingForm: bool = False
-    grossWeight: float = Field(default=0, ge=0)
-    grossMin: float = Field(default=0, ge=0)
-    grossMax: float = Field(default=0, ge=0)
-    unloadingFeeChargeMode: str = "PENGIRIM"
 
 
 class InboundCompleteItem(BaseModel):
