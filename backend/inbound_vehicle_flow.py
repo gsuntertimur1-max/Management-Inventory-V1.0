@@ -19,11 +19,14 @@ from backend.server import (
     now_iso,
     operational_now,
     require_write,
+    require_master_write,
 )
 from backend.inventory_flow import (
     ReceiptInput,
     ReceiptItemInput,
     _hydrate_legacy_po,
+    _po_status,
+    _validate_pack_qty,
     _unloading_user_key,
     is_rice_50kg_product,
     receive_stock,
@@ -58,6 +61,16 @@ class InboundPlanItem(BaseModel):
 class InboundLoadCreate(BaseModel):
     poId: str
     items: list[InboundPlanItem] = Field(min_length=1)
+
+
+class PurchaseOrderQuantityCorrectionItem(BaseModel):
+    productId: str
+    qty: float = Field(gt=0)
+
+
+class PurchaseOrderQuantityCorrectionInput(BaseModel):
+    items: list[PurchaseOrderQuantityCorrectionItem] = Field(min_length=1)
+    reason: str = Field(min_length=3, max_length=500)
     polisi: str
     driver: str = ""
     keterangan: str = ""
@@ -149,6 +162,115 @@ def _started_minutes(value: str) -> int | None:
         return dt.hour * 60 + dt.minute
     except Exception:
         return None
+
+
+@router.put("/purchase-orders-v2/{po_id}/quantity")
+async def correct_purchase_order_quantity(
+    po_id: str,
+    body: PurchaseOrderQuantityCorrectionInput,
+    user: dict = Depends(require_master_write),
+):
+    """Koreksi kuantum PO tanpa mengubah penerimaan yang sudah sah."""
+    async with operation_guard([f"po:{po_id}"]):
+        raw_po = await db.purchase_orders.find_one({"id": po_id}, {"_id": 0})
+        if not raw_po:
+            raise HTTPException(status_code=404, detail="Purchase Order tidak ditemukan")
+        po = await _hydrate_legacy_po(raw_po)
+
+        if str(po.get("sourceType") or "").upper() == "MOVE_IN" or po.get("moveInPlottingId"):
+            raise HTTPException(
+                status_code=400,
+                detail="Kuantum PO hasil Move In mengikuti plotting/TM dan tidak dapat dikoreksi dari menu Purchase Order",
+            )
+        if "Dibatalkan" in str(po.get("status") or ""):
+            raise HTTPException(
+                status_code=400,
+                detail="PO yang sisa kuantumnya sudah dibatalkan tidak dapat dikoreksi. Koreksi pembatalannya terlebih dahulu.",
+            )
+
+        existing_items = list(po.get("items") or [])
+        existing_by_product = {str(item.get("productId") or ""): item for item in existing_items}
+        requested_by_product = {str(item.productId or ""): float(item.qty) for item in body.items}
+        if not existing_by_product or set(existing_by_product) != set(requested_by_product):
+            raise HTTPException(
+                status_code=400,
+                detail="Koreksi kuantum harus memuat semua produk PO yang sama; produk tidak boleh ditambah atau dihapus.",
+            )
+
+        reserved = await _active_reserved(po_id)
+        updated_items = []
+        changes = []
+        for item in existing_items:
+            product_id = str(item.get("productId") or "")
+            new_qty = float(requested_by_product[product_id])
+            old_qty = float(item.get("qty", 0) or 0)
+            received_qty = float(item.get("receivedQty", item.get("received_qty", 0)) or 0)
+            pending_qty = float(reserved.get(product_id, 0) or 0)
+            minimum_qty = received_qty + pending_qty
+
+            if new_qty + EPS < minimum_qty:
+                detail = (
+                    f"Kuantum {item.get('name', 'produk')} minimal {_num_safe(minimum_qty)} {item.get('unit', '')}: "
+                    f"sudah diterima {_num_safe(received_qty)}"
+                )
+                if pending_qty > EPS:
+                    detail += f" dan sedang diproses kendaraan {_num_safe(pending_qty)}"
+                raise HTTPException(status_code=400, detail=detail)
+
+            product = await db.products.find_one({"id": product_id}, {"_id": 0})
+            if product:
+                _validate_pack_qty(product, new_qty)
+
+            revised = dict(item)
+            revised["qty"] = new_qty
+            updated_items.append(revised)
+
+            if abs(new_qty - old_qty) > EPS:
+                changes.append({
+                    "productId": product_id,
+                    "sku": item.get("sku", ""),
+                    "name": item.get("name", ""),
+                    "unit": item.get("unit", ""),
+                    "fromQty": old_qty,
+                    "toQty": new_qty,
+                    "receivedQty": received_qty,
+                    "pendingQty": pending_qty,
+                })
+
+        if not changes:
+            raise HTTPException(status_code=400, detail="Kuantum baru sama dengan kuantum PO saat ini")
+
+        correction_time = now_iso()
+        event = {
+            "id": new_id(),
+            "correctedAt": correction_time,
+            "correctedBy": user.get("name", ""),
+            "reason": body.reason.strip(),
+            "changes": changes,
+        }
+        new_status = _po_status(updated_items)
+        new_total = sum(float(item.get("qty", 0) or 0) * float(item.get("cost", 0) or 0) for item in updated_items)
+
+        await db.purchase_orders.update_one(
+            {"id": po_id},
+            {"$set": {
+                "items": updated_items,
+                "status": new_status,
+                "total": new_total,
+                "updated_at": correction_time,
+                "last_quantity_correction_at": correction_time,
+                "last_quantity_correction_by": user.get("name", ""),
+                "last_quantity_correction_reason": body.reason.strip(),
+            }, "$push": {"quantity_correction_history": event}},
+        )
+        return await _hydrate_legacy_po(
+            await db.purchase_orders.find_one({"id": po_id}, {"_id": 0}) or {**po, "items": updated_items}
+        )
+
+
+def _num_safe(value: float) -> str:
+    number = float(value or 0)
+    return f"{number:,.6f}".rstrip("0").rstrip(".").replace(",", ".")
 
 
 @router.get("/inbound-loads")
