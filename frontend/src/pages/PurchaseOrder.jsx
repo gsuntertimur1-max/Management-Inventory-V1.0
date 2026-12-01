@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Plus, X, Trash2, PackageCheck, Search, FileDown } from 'lucide-react';
+import { Plus, X, Trash2, PackageCheck, Search, FileDown, PencilLine } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import api, { apiError, downloadApiFile } from '../lib/api';
 import { formatRp, formatDate, formatNum } from '../mock';
@@ -25,7 +25,7 @@ const STATUS = {
 const newRow = () => ({ productId: '', inputMode: 'QTY', inputValue: 1, qty: 1 });
 
 const PurchaseOrder = () => {
-  const { purchaseOrders, suppliers, products, addPO, cancelPurchaseOrder, canManageMasterData, canInbound } = useData();
+  const { purchaseOrders, suppliers, products, addPO, cancelPurchaseOrder, refreshPurchaseOrders, canManageMasterData, canInbound } = useData();
   const navigate = useNavigate();
   const [inboundReservations, setInboundReservations] = useState({});
   const [modal, setModal] = useState(false);
@@ -34,6 +34,8 @@ const PurchaseOrder = () => {
   const [query, setQuery] = useState('');
   const [downloadingId, setDownloadingId] = useState('');
   const [page, setPage] = useState(1);
+  const [quantityCorrection, setQuantityCorrection] = useState(null);
+  const [quantityCorrectionSaving, setQuantityCorrectionSaving] = useState(false);
 
   const setItem = (index, patch) => {
     setForm((prev) => ({
@@ -79,6 +81,14 @@ const PurchaseOrder = () => {
   }, [query]);
 
   useEffect(() => {
+    let cancelled = false;
+    api.get('/inbound-loads/reservations')
+      .then(({ data }) => { if (!cancelled) setInboundReservations(data || {}); })
+      .catch(() => { if (!cancelled) setInboundReservations({}); });
+    return () => { cancelled = true; };
+  }, [purchaseOrders]);
+
+  useEffect(() => {
     const maxPage = Math.max(1, Math.ceil(filteredPurchaseOrders.length / pageSize));
     if (page > maxPage) setPage(maxPage);
   }, [filteredPurchaseOrders.length, page]);
@@ -106,6 +116,64 @@ const PurchaseOrder = () => {
       toast.success(`Sisa PO ${po.no} dibatalkan dan riwayat tersimpan`);
     } catch (e) {
       toast.error(apiError(e));
+    }
+  };
+
+  const openQuantityCorrection = (po) => {
+    setQuantityCorrection({
+      po,
+      reason: '',
+      items: (po.items || []).map((item) => ({
+        productId: item.productId,
+        qty: Number(item.qty || 0),
+      })),
+    });
+  };
+
+  const setCorrectionQty = (productId, value) => {
+    setQuantityCorrection((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => item.productId === productId ? { ...item, qty: value } : item),
+    }));
+  };
+
+  const saveQuantityCorrection = async () => {
+    if (!quantityCorrection || quantityCorrectionSaving) return;
+    const reason = quantityCorrection.reason.trim();
+    if (reason.length < 3) return toast.error('Alasan koreksi minimal 3 karakter');
+
+    for (const correctionItem of quantityCorrection.items) {
+      const poItem = (quantityCorrection.po.items || []).find((item) => item.productId === correctionItem.productId);
+      const qty = Number(correctionItem.qty);
+      const received = Number(poItem?.receivedQty || 0);
+      const pending = Number((inboundReservations[quantityCorrection.po.id] || {})[correctionItem.productId] || 0);
+      const minimum = received + pending;
+      if (!Number.isFinite(qty) || qty <= 0) return toast.error('Kuantum PO harus lebih besar dari 0');
+      if (qty + 1e-9 < minimum) {
+        return toast.error('Kuantum ' + (poItem?.name || 'produk') + ' minimal ' + formatNum(minimum) + ' ' + (poItem?.unit || '') + ' karena sudah diterima/dalam proses');
+      }
+      if (poItem && !quantityIsValid(qty, poItem)) {
+        return toast.error('Kuantum ' + poItem.name + ' tidak sesuai satuan kemasan');
+      }
+    }
+
+    setQuantityCorrectionSaving(true);
+    try {
+      await api.put('/purchase-orders-v2/' + quantityCorrection.po.id + '/quantity', {
+        reason,
+        items: quantityCorrection.items.map((item) => ({ productId: item.productId, qty: Number(item.qty) })),
+      });
+      toast.success('Kuantum ' + quantityCorrection.po.no + ' berhasil dikoreksi');
+      setQuantityCorrection(null);
+      await refreshPurchaseOrders();
+      try {
+        const { data } = await api.get('/inbound-loads/reservations');
+        setInboundReservations(data || {});
+      } catch (_) {}
+    } catch (e) {
+      toast.error(apiError(e));
+    } finally {
+      setQuantityCorrectionSaving(false);
     }
   };
 
@@ -201,7 +269,7 @@ const PurchaseOrder = () => {
                     </td>
                     <td className="py-3 pr-4 font-mono whitespace-nowrap">{formatRp(po.total)}</td>
                     <td className="py-3 pr-4"><span className="text-xs px-2.5 py-1 rounded-full font-medium whitespace-nowrap" style={{ background: `${color}22`, color }}>{po.status}</span></td>
-                    {(canManageMasterData || canInbound) && <td className="py-3 pr-4"><div className="flex flex-wrap gap-2">{canInbound && !['Selesai', 'Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status) && <button onClick={() => navigate('/catat?mode=masuk')} className="text-xs px-3 py-2 rounded-lg border border-[#2563eb] text-[#60a5fa] hover:bg-[#2563eb]/10">Tambah Kendaraan</button>}{canInbound && <button onClick={() => navigate('/penerimaan')} className="text-xs px-3 py-2 rounded-lg border border-[#294263] text-[#93c5fd] hover:bg-[#2563eb]/10">Kelola Bongkar</button>}{canInbound && received > 0 && <button disabled={downloadingId === po.id} onClick={() => downloadReceivingRecap(po)} className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[#22c55e]/60 text-[#4ade80] hover:bg-[#22c55e]/10 disabled:opacity-50"><FileDown size={13} /> {downloadingId === po.id ? 'Menyiapkan...' : 'Download PDF'}</button>}{canManageMasterData && !['Selesai', 'Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status) && <button onClick={() => cancelRemaining(po)} className="text-xs px-3 py-2 rounded-lg border border-[#ef4444] text-[#f87171] hover:bg-[#ef4444]/10">Batalkan Sisa</button>}</div></td>}
+                    {(canManageMasterData || canInbound) && <td className="py-3 pr-4"><div className="flex flex-wrap gap-2">{canInbound && !['Selesai', 'Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status) && <button onClick={() => navigate('/catat?mode=masuk')} className="text-xs px-3 py-2 rounded-lg border border-[#2563eb] text-[#60a5fa] hover:bg-[#2563eb]/10">Tambah Kendaraan</button>}{canInbound && <button onClick={() => navigate('/penerimaan')} className="text-xs px-3 py-2 rounded-lg border border-[#294263] text-[#93c5fd] hover:bg-[#2563eb]/10">Kelola Bongkar</button>}{canInbound && received > 0 && <button disabled={downloadingId === po.id} onClick={() => downloadReceivingRecap(po)} className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[#22c55e]/60 text-[#4ade80] hover:bg-[#22c55e]/10 disabled:opacity-50"><FileDown size={13} /> {downloadingId === po.id ? 'Menyiapkan...' : 'Download PDF'}</button>}{canManageMasterData && !['Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status) && <button onClick={() => openQuantityCorrection(po)} className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[#a855f7]/60 text-[#c084fc] hover:bg-[#a855f7]/10"><PencilLine size={13} /> Koreksi Kuantum</button>}{canManageMasterData && !['Selesai', 'Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status) && <button onClick={() => cancelRemaining(po)} className="text-xs px-3 py-2 rounded-lg border border-[#ef4444] text-[#f87171] hover:bg-[#ef4444]/10">Batalkan Sisa</button>}</div></td>}
                   </tr>
                 );
               })}
@@ -210,6 +278,62 @@ const PurchaseOrder = () => {
         </div>
         <PaginationControls page={page} totalItems={filteredPurchaseOrders.length} pageSize={pageSize} onChange={setPage} label="purchase order" />
       </div>
+
+      {quantityCorrection && createPortal(
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4 sm:p-6 overflow-y-auto">
+          <div className="card-surface w-full max-w-2xl p-6 fade-up max-h-[calc(100dvh-3rem)] overflow-y-auto border border-[#7e22ce]/60">
+            <div className="flex items-start justify-between gap-4 mb-5">
+              <div>
+                <div className="label-mono text-[9px] text-[#c084fc] mb-1">KOREKSI KUANTUM PO</div>
+                <h2 className="font-display text-xl font-bold">{quantityCorrection.po.no}</h2>
+                <p className="text-xs text-[#8b93a1] mt-1">{quantityCorrection.po.supplier}</p>
+              </div>
+              <button onClick={() => !quantityCorrectionSaving && setQuantityCorrection(null)} disabled={quantityCorrectionSaving} className="text-[#8b93a1] hover:text-white disabled:opacity-50"><X size={20} /></button>
+            </div>
+
+            <div className="rounded-lg border border-[#4c1d6f] bg-[#1a0d24] px-3 py-2.5 text-xs text-[#d8b4fe] mb-4">
+              Koreksi ini hanya mengubah kuantum PO. Jumlah yang sudah diterima, stok, tumpukan, BS, dan histori kendaraan tidak diubah. Kuantum baru tidak boleh lebih kecil dari jumlah yang sudah diterima ditambah kendaraan yang masih dalam proses.
+            </div>
+
+            <div className="space-y-3">
+              {(quantityCorrection.po.items || []).map((poItem) => {
+                const correctionItem = quantityCorrection.items.find((item) => item.productId === poItem.productId);
+                const pending = Number((inboundReservations[quantityCorrection.po.id] || {})[poItem.productId] || 0);
+                const received = Number(poItem.receivedQty || 0);
+                const minimum = received + pending;
+                const nextQty = Number(correctionItem?.qty || 0);
+                return (
+                  <div key={poItem.productId} className="rounded-lg border border-[#242f3d] bg-[#0b0f17] p-4">
+                    <div className="font-medium text-sm">{poItem.name}</div>
+                    <div className="font-mono text-[10px] text-[#8b93a1] mt-1">{poItem.sku || '—'} · {poItem.unit || ''}</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 text-xs">
+                      <div><div className="text-[#6b7688]">Kuantum lama</div><div className="font-mono mt-0.5">{formatNum(poItem.qty || 0)}</div></div>
+                      <div><div className="text-[#6b7688]">Sudah diterima</div><div className="font-mono mt-0.5">{formatNum(received)}</div></div>
+                      <div><div className="text-[#6b7688]">Dalam proses</div><div className="font-mono mt-0.5">{formatNum(pending)}</div></div>
+                      <div><div className="text-[#6b7688]">Minimum aman</div><div className="font-mono mt-0.5 text-[#fbbf24]">{formatNum(minimum)}</div></div>
+                    </div>
+                    <label className="text-xs font-medium text-[#d8b4fe] block mt-4 mb-1.5">Kuantum PO baru ({poItem.unit || 'unit'})</label>
+                    <input type="number" min={minimum || 0.01} step="any" value={correctionItem?.qty ?? ''} onChange={(e) => setCorrectionQty(poItem.productId, e.target.value)} className="w-full bg-[#080b11] border border-[#7e22ce]/70 rounded-lg px-3 py-2.5 font-mono outline-none focus:border-[#c084fc]" />
+                    <div className="mt-2 text-[10px] text-[#8b93a1]">
+                      Sisa setelah koreksi: <span className="font-mono text-[#93c5fd]">{formatNum(Math.max(nextQty - received, 0))} {poItem.unit || ''}</span>
+                      {Number(poItem.weight || 0) > 0 && <> · Total PO baru <span className="font-mono">{formatNum(nextQty * Number(poItem.weight || 0))} kg</span></>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <label className="text-xs font-medium text-[#cbd5e1] block mt-4 mb-1.5">Alasan koreksi <span className="text-[#f87171]">*</span></label>
+            <textarea autoFocus rows={3} value={quantityCorrection.reason} onChange={(e) => setQuantityCorrection((prev) => ({ ...prev, reason: e.target.value }))} placeholder="Contoh: koreksi kuantum sesuai PO resmi terbaru" className="w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#a855f7]" />
+
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 mt-5">
+              <button onClick={() => setQuantityCorrection(null)} disabled={quantityCorrectionSaving} className="px-4 py-2.5 rounded-lg border border-[#242f3d] text-sm disabled:opacity-50">Batal</button>
+              <button onClick={saveQuantityCorrection} disabled={quantityCorrectionSaving || quantityCorrection.reason.trim().length < 3} className="px-5 py-2.5 rounded-lg bg-[#7e22ce] text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">{quantityCorrectionSaving ? 'Menyimpan…' : 'Simpan Koreksi Kuantum'}</button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
 
       {modal && createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 sm:p-6 overflow-y-auto">
