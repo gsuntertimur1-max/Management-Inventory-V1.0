@@ -1,6 +1,6 @@
 import React from 'react';
 import './App.css';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { DataProvider, useData } from './context/DataContext';
 import Layout from './components/Layout';
@@ -57,20 +57,11 @@ const AccessDenied = ({ userRole }) => (
 );
 
 const Protected = ({ children, permission }) => {
-  const { user, checking, dashboardReady, dataReady, startupError, retryStartup } = useData();
-  const { pathname } = useLocation();
+  const { user, checking } = useData();
   if (checking) return <Loading />;
   if (!user) return <Navigate to="/login" replace />;
   if (permission && !hasPermission(user.role, permission)) {
     return <Layout><AccessDenied userRole={user.role} /></Layout>;
-  }
-  const ready = pathname === '/' ? dashboardReady : dataReady;
-  if (!ready) {
-    return <Layout><div className="card-surface p-6 text-center">
-      <div role="status" className="text-sm text-[#8b93a1]">{startupError ? 'Data belum berhasil dimuat.' : 'Memuat data gudang…'}</div>
-      {startupError && <><p className="text-xs mt-2 text-[#f87171]">{startupError}</p><button type="button" onClick={retryStartup} className="btn-primary px-4 py-2 rounded-lg mt-4 text-sm">Coba Lagi</button></>}
-      {!startupError && <p className="text-xs mt-2 text-[#8b93a1]">Menyiapkan data lengkap agar saldo dan riwayat tidak tampil keliru.</p>}
-    </div></Layout>;
   }
   return <Layout>{children}</Layout>;
 };

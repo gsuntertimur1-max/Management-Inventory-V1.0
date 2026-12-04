@@ -43,85 +43,6 @@ export const DataProvider = ({ children }) => {
   const [consignmentLastSync, setConsignmentLastSync] = useState(null);
   const [consignmentSyncing, setConsignmentSyncing] = useState(false);
   const consignmentSyncInFlight = useRef(false);
-  const bootstrapController = useRef(null);
-  const [startup, setStartup] = useState({ session: null, dashboardReady: false, dataReady: false, error: '' });
-  const dashboardReady = Boolean(user && startup.session === user && startup.dashboardReady);
-  const dataReady = Boolean(user && startup.session === user && startup.dataReady);
-  const startupError = startup.session === user ? startup.error : '';
-
-  // Load a small, authoritative dashboard snapshot first. Keep operational pages
-  // gated until their complete legacy data is available; never interpret a failed
-  // or pending history request as an empty stock/payment ledger.
-  const bootstrap = useCallback(async () => {
-    if (!user) return;
-    bootstrapController.current?.abort();
-    const controller = new AbortController();
-    bootstrapController.current = controller;
-    const isCurrent = () => bootstrapController.current === controller && !controller.signal.aborted;
-    const scoped = Boolean(roleDestination(user.role));
-    setStartup({ session: user, dashboardReady: false, dataReady: false, error: '' });
-    const priority = [
-      ['products', scoped ? '/product-catalog' : '/products'],
-      ['consignmentStock', '/consignment-stock'],
-      ['monitoringStock', '/monitoring-stock'],
-      ['consignmentDashboard', '/dashboard-consignment-position'],
-    ];
-    const remainder = scoped ? [
-      ['settings', '/settings'],
-      ['consignmentLayouts', '/consignment-layouts'],
-      ['consignmentLayoutHistory', '/consignment-layout-history'],
-      ['consignmentOpnames', '/consignment-opnames'],
-    ] : [
-      ['settings', '/settings'],
-      ['outboundLoads', '/outbound-loads'],
-      ['transactions', '/transactions'],
-      ['suratJalan', '/surat-jalan'],
-      ['purchaseOrders', '/purchase-orders-v2'],
-      ['stackAllocations', '/stack-allocations'],
-      ['suppliers', '/suppliers'],
-      ['supplierReturns', '/supplier-returns'],
-      ['stackTreatments', '/stack-treatments'],
-      ['consignmentLayouts', '/consignment-layouts'],
-      ['consignmentLayoutHistory', '/consignment-layout-history'],
-      ['consignmentOpnames', '/consignment-opnames'],
-      ...(hasPermission(user.role, 'users') ? [['users', '/users']] : []),
-    ];
-    const loadBatch = async (entries) => {
-      const results = await Promise.allSettled(entries.map(async ([key, path]) => {
-        const { data } = await api.get(path, { signal: controller.signal });
-        return [key, key === 'settings' ? { ...DEFAULT_SETTINGS, ...data } : data];
-      }));
-      if (!isCurrent()) return false;
-      const successful = results.filter((result) => result.status === 'fulfilled');
-      if (successful.length) {
-        const patch = Object.fromEntries(successful.map((result) => result.value));
-        setState((prev) => ({ ...prev, ...patch }));
-      }
-      const failed = results.find((result) => result.status === 'rejected');
-      if (failed) throw failed.reason;
-      return true;
-    };
-    let summaryReady = false;
-    try {
-      if (!await loadBatch(priority)) return;
-      summaryReady = true;
-      setStartup({ session: user, dashboardReady: true, dataReady: false, error: '' });
-      // Limit concurrent history reads so the small dashboard requests do not
-      // compete with every history endpoint on a single Railway worker.
-      for (let i = 0; i < remainder.length; i += 5) {
-        if (!await loadBatch(remainder.slice(i, i + 5))) return;
-      }
-      if (isCurrent()) {
-        setStartup({ session: user, dashboardReady: true, dataReady: true, error: '' });
-        setConsignmentLastSync(new Date());
-      }
-    } catch (error) {
-      if (isCurrent()) {
-        setStartup({ session: user, dashboardReady: summaryReady, dataReady: false, error: apiError(error) });
-        console.error('PEPEG initial data load failed', error);
-      }
-    }
-  }, [user]);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -344,18 +265,12 @@ export const DataProvider = ({ children }) => {
       .finally(() => setChecking(false));
   }, []);
 
-  useEffect(() => {
-    if (!user) return undefined;
-    bootstrap();
-    return () => bootstrapController.current?.abort();
-  }, [user, bootstrap]);
+  useEffect(() => { if (user) fetchAll(); }, [user, fetchAll]);
 
   useEffect(() => {
-    if (!user || !dataReady || !hasPermission(user?.role, 'consignmentView')) return undefined;
+    if (!user || !hasPermission(user?.role, 'consignmentView')) return undefined;
 
-    // Keep fast sync for Bazar/E-commerce operators; main warehouse monitoring
-    // does not need to repeat three aggregate requests every 15 seconds.
-    const CONSIGNMENT_AUTO_SYNC_INTERVAL = roleDestination(user.role) ? 15000 : 60000;
+    const CONSIGNMENT_AUTO_SYNC_INTERVAL = 15000;
     let timerId = null;
 
     const syncIfVisible = () => {
@@ -396,7 +311,7 @@ export const DataProvider = ({ children }) => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
     };
-  }, [user, dataReady, refreshConsignmentFlow]);
+  }, [user, refreshConsignmentFlow]);
 
 
   const login = async (username, password) => {
@@ -404,10 +319,6 @@ export const DataProvider = ({ children }) => {
       const { data } = await api.post('/auth/login', { username, password });
       // Token baru disimpan hanya pada cookie HttpOnly dari server.
       setToken(null);
-      bootstrapController.current?.abort();
-      setState(EMPTY);
-      setStartup({ session: null, dashboardReady: false, dataReady: false, error: '' });
-      setConsignmentLastSync(null);
       setUser(data.user);
       return { ok: true };
     } catch (e) {
@@ -416,9 +327,6 @@ export const DataProvider = ({ children }) => {
   };
 
   const logout = () => {
-    bootstrapController.current?.abort();
-    setStartup({ session: null, dashboardReady: false, dataReady: false, error: '' });
-    setConsignmentLastSync(null);
     api.post('/auth/logout').catch(() => {});
     setToken(null);
     setUser(null);
@@ -531,7 +439,6 @@ export const DataProvider = ({ children }) => {
     <DataContext.Provider value={{
       user,
       checking,
-      dashboardReady, dataReady, startupError, retryStartup: bootstrap,
       roleLabel: roleLabel(user?.role),
       canWrite: hasPermission(user?.role, 'currentWrite'),
       canManageMasterData: hasPermission(user?.role, 'masterWrite'),
