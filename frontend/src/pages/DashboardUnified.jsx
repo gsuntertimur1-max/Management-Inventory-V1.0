@@ -27,13 +27,13 @@ const SummaryCard = ({ icon: Icon, label, value, accent }) => <div className="ca
 </div>;
 
 const DashboardUnified = () => {
-  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow } = useData();
+  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow, dataReady, startupError, retryStartup } = useData();
   const scopedDestination = roleDestination(user?.role);
   const SyncStatus = () => <div className="flex flex-wrap items-center gap-2">
     <button
       type="button"
       onClick={() => refreshConsignmentFlow().catch(() => {})}
-      disabled={consignmentSyncing}
+      disabled={consignmentSyncing || !dataReady}
       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#243044] text-[#93c5fd] disabled:opacity-50"
     >
       <RefreshCcw size={12} className={consignmentSyncing ? 'animate-spin' : ''}/>
@@ -148,7 +148,10 @@ const DashboardUnified = () => {
     </section>
 
     <OperationalOutstandingPanel />
-    <Dashboard />
+    {dataReady ? <Dashboard /> : <section className="card-surface p-5">
+      <div role="status" className="text-sm text-[#8b93a1]">{startupError ? 'Detail operasional belum berhasil dimuat.' : 'Memuat histori dan detail operasional…'}</div>
+      {startupError && <><p className="text-xs mt-2 text-[#f87171]">{startupError}</p><button type="button" onClick={retryStartup} className="btn-primary px-3 py-2 rounded-lg mt-3 text-sm">Coba Lagi</button></>}
+    </section>}
   </div>;
 };
 
