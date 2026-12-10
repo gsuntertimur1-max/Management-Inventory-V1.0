@@ -581,6 +581,7 @@ async def export_consignment_stock_card_pdf(destination: str, user: dict = Depen
         by_product.setdefault(layout.get("productId"), []).append(layout)
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
+    signature_data = await _warehouse_head_signature_data()
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=24 * mm, bottomMargin=11 * mm)
     styles = getSampleStyleSheet()
@@ -644,6 +645,7 @@ async def export_consignment_stack_card_pdf(stackCode: str, user: dict = Depends
     ).sort("time", -1).to_list(5000)
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
+    signature_data = await _warehouse_head_signature_data()
 
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -780,6 +782,7 @@ async def export_warehouse_stack_cards_pdf(warehouse: str, user: dict = Depends(
         raise HTTPException(status_code=404, detail="Belum ada komoditas pada tumpukan gudang ini")
     settings = await db.settings.find_one({"_id":"app"},{"_id":0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
+    signature_data = await _warehouse_head_signature_data()
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), leftMargin=12*mm, rightMargin=12*mm, topMargin=24*mm, bottomMargin=11*mm)
     styles = getSampleStyleSheet()
@@ -819,6 +822,7 @@ async def export_stack_card_pdf(stackCode: str, user: dict = Depends(get_current
     fumigasi = next((x for x in treatments if x.get("type") != "SPRAYING"), None)
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
+    signature_data = await _warehouse_head_signature_data()
 
     buffer = io.BytesIO()
     # Sisakan area header pada setiap halaman agar logo tidak tertutup tabel riwayat.
@@ -897,6 +901,7 @@ async def export_surat_jalan_pdf(sj_id: str, user: dict = Depends(get_current_us
     if not sj: raise HTTPException(status_code=404, detail="Surat Jalan tidak ditemukan")
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
+    signature_data = await _warehouse_head_signature_data()
     buffer = io.BytesIO(); c = canvas.Canvas(buffer, pagesize=landscape(A4)); w, h = landscape(A4)
     c.setDash(2, 2); c.line(w/2, 8*mm, w/2, h-8*mm); c.setDash()
     _draw_sj_copy(c, sj, 0, h, w/2, warehouse_head, signature_data); _draw_sj_copy(c, sj, w/2, h, w/2, warehouse_head, signature_data); c.save()
