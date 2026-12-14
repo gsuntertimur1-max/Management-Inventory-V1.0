@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Boxes, Download, FileText, MapPin, PackageSearch, Pencil, Plus, Save, Trash2, Warehouse, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useData } from '../context/DataContext';
 import { formatNum } from '../mock';
-import { apiError, downloadApiFile } from '../lib/api';
+import api, { apiError, downloadApiFile } from '../lib/api';
 import { hasPermission } from '../lib/permissions';
 import { consignmentStackCodes, defaultConsignmentStack } from '../lib/consignmentLocations';
 
@@ -44,7 +44,6 @@ const ConsignmentLocationMap = ({ destination }) => {
     user,
     consignmentStock,
     consignmentLayouts,
-    outboundLoads,
     saveConsignmentLayout,
     deleteConsignmentLayout,
   } = useData();
@@ -68,19 +67,16 @@ const ConsignmentLocationMap = ({ destination }) => {
     [consignmentLayouts, destination],
   );
 
-  const sourceStacks = useMemo(() => {
-    const result = {};
-    (outboundLoads || [])
-      .filter((load) => load.status === 'Selesai' && load.consignment_destination === destination)
-      .forEach((load) => (load.items || []).forEach((item) => {
-        if (!item.productId) return;
-        const stack = item.stackCode || item.location;
-        if (!stack) return;
-        result[item.productId] = result[item.productId] || [];
-        if (!result[item.productId].includes(stack)) result[item.productId].push(stack);
-      }));
-    return result;
-  }, [outboundLoads, destination]);
+  const [sourceStacks, setSourceStacks] = useState({});
+  useEffect(() => {
+    setSourceStacks({});
+    if (!hasPermission(user?.role, 'mainInventory')) return undefined;
+    const controller = new AbortController();
+    api.get('/outbound-loads/consignment-origins', { params: { destination }, signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setSourceStacks(data || {}); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [destination, user?.role, consignmentStock]);
 
   const stockByProduct = useMemo(() => Object.fromEntries(rows.map((row) => [row.productId, row])), [rows]);
   const allocatedByProduct = useMemo(() => {

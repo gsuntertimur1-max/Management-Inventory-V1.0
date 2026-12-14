@@ -3,7 +3,7 @@ import api, { setToken, apiError } from '../lib/api';
 import { hasPermission, roleDestination, roleLabel } from '../lib/permissions';
 import { DEFAULT_CATEGORIES } from '../mock';
 import { mergeCompletedOutbound, hasCompleteOutboundSnapshot } from '../lib/outboundCompletion';
-import { pageDataPlan, shouldPollConsignment } from '../lib/pageDataPlan';
+import { pageDataPlan, shouldPollConsignment, isStockEntryPage } from '../lib/pageDataPlan';
 
 const DataContext = createContext(null);
 export const useData = () => useContext(DataContext);
@@ -53,6 +53,7 @@ export const DataProvider = ({ children }) => {
   const initialDataReadyRef = useRef(false);
   const sessionVersion = useRef(0);
   const [activeRoute, setActiveRoute] = useState(null);
+  const activeRouteRef = useRef(null);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -101,8 +102,9 @@ export const DataProvider = ({ children }) => {
   }, [user?.role]);
 
   // Existing explicit full refreshes are preserved until those flows are audited.
-  const fetchAll = useCallback(() => loadData(null), [loadData]);
+  const fetchAll = useCallback(() => loadData(activeRouteRef.current), [loadData]);
   const loadRouteData = useCallback((path, signal) => {
+    activeRouteRef.current = path;
     setActiveRoute(path);
     outboundSnapshotVersion.current += 1;
     initialDataReadyRef.current = false;
@@ -128,6 +130,13 @@ export const DataProvider = ({ children }) => {
   }, []);
 
   const refreshInventoryFlow = useCallback(async () => {
+    if (isStockEntryPage(activeRouteRef.current)) {
+      const session = sessionVersion.current;
+      const version = fetchAllVersion.current;
+      const entries = await Promise.all([['products','/products'],['purchaseOrders','/purchase-orders-v2'],['stackAllocations','/stack-allocations'],['supplierReturns','/supplier-returns']].map(async ([key, url]) => [key, (await api.get(url)).data]));
+      setState(prev => session === sessionVersion.current && version === fetchAllVersion.current ? { ...prev, ...Object.fromEntries(entries) } : prev);
+      return;
+    }
     const [productsRes, transactionsRes, poRes, stacksRes, monitoringRes, supplierReturnsRes] = await Promise.all([
       api.get('/products'),
       api.get('/transactions'),
@@ -346,6 +355,7 @@ export const DataProvider = ({ children }) => {
     consignmentSyncInFlight.current = false;
     setConsignmentLastSync(null);
     setConsignmentSyncing(false);
+    activeRouteRef.current = null;
     setActiveRoute(null);
     fetchAllVersion.current += 1;
     outboundSnapshotVersion.current += 1;

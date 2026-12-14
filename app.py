@@ -11,6 +11,7 @@ from backend.inbound_vehicle_flow import router as inbound_vehicle_flow_router, 
 from backend.partner_variances import router as partner_variances_router, ensure_partner_variance_indexes
 from backend.master_products import router as master_products_router
 from backend.outbound_flow import router as outbound_flow_router
+from backend.performance_reads import router as performance_reads_router
 from backend.outbound_document_master import router as outbound_document_master_router
 from backend.outbound_reservation_view import router as outbound_reservation_view_router
 from backend.so_monitoring import router as so_monitoring_router
@@ -104,6 +105,7 @@ app.include_router(inbound_vehicle_flow_router)
 app.include_router(partner_variances_router)
 app.include_router(inventory_flow_router)
 app.include_router(master_products_router)
+app.include_router(performance_reads_router)
 app.include_router(outbound_flow_router)
 app.include_router(outbound_document_master_router)
 app.include_router(cost_payments_router)

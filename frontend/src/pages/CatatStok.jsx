@@ -97,7 +97,7 @@ const AutoSuggestInput = ({ value, onChange, suggestions = [], placeholder = '',
 };
 
 const CatatStok = ({ panel = '' }) => {
-  const { products, suppliers, purchaseOrders, settings, stackAllocations, transactions, outboundLoads, supplierReturns, addReceipt, createOutboundLoad, recordStockDamage, createSupplierReturn, receiveSupplierReplacement, canInbound, canOutbound } = useData();
+  const { products, suppliers, purchaseOrders, settings, stackAllocations, supplierReturns, addReceipt, createOutboundLoad, recordStockDamage, createSupplierReturn, receiveSupplierReplacement, canInbound, canOutbound } = useData();
   const STACKS = stackCodes(settings?.warehouses);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -138,10 +138,15 @@ const CatatStok = ({ panel = '' }) => {
   const [inboundReservations, setInboundReservations] = useState({});
   const [outboundPrefillNo, setOutboundPrefillNo] = useState('');
 
-  const historyRows = useMemo(() => [
-    ...(outboundLoads || []),
-    ...(transactions || []),
-  ].sort((a, b) => String(b.completed_at || b.time || b.created_at || '').localeCompare(String(a.completed_at || a.time || a.created_at || ''))), [outboundLoads, transactions]);
+  const [suggestionRows, setSuggestionRows] = useState([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.get('/transactions/input-suggestions', { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted && Array.isArray(data)) setSuggestionRows(data); })
+      .catch(() => {}); // Manual input is always available.
+    return () => controller.abort();
+  }, []);
+  const historyRows = useMemo(() => [...suggestionRows].sort((a, b) => String(b.completed_at || b.time || b.created_at || '').localeCompare(String(a.completed_at || a.time || a.created_at || ''))), [suggestionRows]);
 
   const plateSuggestions = useMemo(
     () => uniqueSuggestionValues(historyRows.map((row) => row.polisi)),
@@ -173,7 +178,7 @@ const CatatStok = ({ panel = '' }) => {
       .then(({ data }) => { if (!cancelled) setDamagedLedger(data || {}); })
       .catch(() => { if (!cancelled) setDamagedLedger({ poDamageGroups: [], discoveryDamageGroups: [] }); });
     return () => { cancelled = true; };
-  }, [activePanel, supplierReturns, transactions]);
+  }, [activePanel, supplierReturns]);
 
   const activePOs = useMemo(
     () => purchaseOrders.filter((po) => !['Selesai', 'Diterima', 'Dibatalkan', 'Diterima Sebagian · Sisa Dibatalkan'].includes(po.status)),
