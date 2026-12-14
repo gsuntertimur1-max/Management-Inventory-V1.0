@@ -30,6 +30,7 @@ from backend.consignment_damaged import router as consignment_damaged_router, en
 from backend.marketplace_integration import router as marketplace_integration_router, ensure_marketplace_indexes
 from backend.marketplace_oauth import router as marketplace_oauth_router, ensure_marketplace_oauth_indexes
 from backend.stack_allocations import router as stack_allocations_router
+from backend.stack_public_view import router as stack_public_view_router
 from backend.stock_transfer import router as stock_transfer_router
 from backend.outbound_pdf_multi import router as outbound_pdf_multi_router
 from backend.pdf_documents import router as pdf_documents_router
@@ -122,6 +123,7 @@ app.include_router(consignment_router)
 app.include_router(monitoring_pdf_router)
 app.include_router(move_in_flow_router)
 app.include_router(stack_allocations_router)
+app.include_router(stack_public_view_router)
 # Dedicated internal mutation changes only physical location/subledger. It never changes product.stock.
 app.include_router(stock_transfer_router)
 # Multi-document Bon Muat/Surat Jalan owns these export paths and must precede legacy PDF routes.

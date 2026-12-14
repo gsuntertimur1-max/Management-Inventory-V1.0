@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, LogIn } from 'lucide-react';
+import { Eye, EyeOff, LogIn, QrCode } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { toast } from 'sonner';
 
@@ -50,6 +50,11 @@ const Login = () => {
           </div>
           <button data-testid="login-submit-btn" type="submit" className="btn-primary w-full flex items-center justify-center gap-2 py-2.5 rounded-lg font-semibold text-sm"><LogIn size={16} /> Masuk</button>
         </form>
+
+        <div className="mt-5 pt-4 border-t border-[#242f3d]">
+          <a href="/lihat-tumpukan" className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border border-[#294263] text-[#93c5fd] text-sm font-semibold"><QrCode size={17} /> Lihat Tumpukan · Tanpa Login</a>
+          <p className="text-xs text-[#8b93a1] mt-2 text-center">Pindai QR resmi pada kartu tumpukan. Akses hanya untuk membaca.</p>
+        </div>
 
         <div className="mt-6 p-3 rounded-lg bg-[#0b0f17] border border-[#1a222e] text-xs text-[#8b93a1] leading-relaxed">
           Gunakan akun yang dibuat administrator. Kata sandi awal administrator ditentukan melalui konfigurasi server dan harus segera diganti setelah masuk pertama kali.

@@ -13,6 +13,9 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.lib.utils import ImageReader
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
+from backend.stack_public_view import enabled as stack_view_enabled, make_url as stack_view_url, require_main_access, destination_for
 from reportlab.platypus import Image as RLImage, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from backend.server import JAKARTA_TZ, db, get_current_user, operational_now
@@ -22,6 +25,25 @@ router = APIRouter(prefix="/api")
 LOGO = Path(__file__).resolve().parents[1] / "backend" / "assets" / "logo-bulog-gst.png"
 THERMAL_LOGO = Path(__file__).resolve().parents[1] / "backend" / "assets" / "logo-bulog-gst-thermal.png"
 SOFT_HEADER = colors.HexColor("#527D96")
+
+
+def _stack_qr_block(code: str, base_style):
+    if not stack_view_enabled():
+        return ""
+    url = stack_view_url(code)
+    qr = QrCodeWidget(url, barLevel="M", barBorder=4)
+    x0, y0, x1, y1 = qr.getBounds()
+    size = 32 * mm
+    scale = size / max(x1 - x0, y1 - y0)
+    drawing = Drawing(size, size, transform=[scale, 0, 0, scale, -x0 * scale, -y0 * scale])
+    drawing.add(qr)
+    label = ParagraphStyle("stack-qr-label", parent=base_style, alignment=TA_CENTER, fontSize=7, leading=9)
+    block = Table([[drawing], [Paragraph("Scan QR · Lihat tumpukan<br/>Tanpa login", label)]], colWidths=[44 * mm])
+    block.hAlign = "LEFT"
+    block.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                               ("TOPPADDING", (0, 0), (-1, -1), 1),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
+    return block
 
 
 def _pdf_response(buffer: io.BytesIO, filename: str) -> StreamingResponse:
@@ -623,12 +645,14 @@ async def export_consignment_stock_card_pdf(destination: str, user: dict = Depen
 @router.get("/export/consignment-stack-card.pdf")
 async def export_consignment_stack_card_pdf(stackCode: str, user: dict = Depends(get_current_user)):
     raw = str(stackCode or "").strip().upper()
-    if raw.startswith("BZR/"):
-        destination = "Gudang Bazar"
-    elif raw.startswith("ECOM/"):
-        destination = "Gudang E-commerce"
-    else:
-        raise HTTPException(status_code=400, detail="Kode tumpukan harus BZR/... atau ECOM/...")
+    destination = destination_for(raw)
+    if not destination:
+        if raw.startswith("BZR/"):
+            destination = "Gudang Bazar"
+        elif raw.startswith("ECOM/"):
+            destination = "Gudang E-commerce"
+        else:
+            raise HTTPException(status_code=400, detail="Kode tumpukan konsinyasi tidak valid")
     code = normalize_consignment_stack_code(destination, raw)
     _ensure_destination_access(user, destination, write=False)
 
@@ -701,7 +725,7 @@ async def export_consignment_stack_card_pdf(stackCode: str, user: dict = Depends
     story += [
         table,
         Spacer(1, 10 * mm),
-        Table([["", _warehouse_signature_block(warehouse_head, signature_data, small, "cons-stack-sign")]], colWidths=[190 * mm, 65 * mm]),
+        Table([[_stack_qr_block(code, small), _warehouse_signature_block(warehouse_head, signature_data, small, "cons-stack-sign")]], colWidths=[190 * mm, 65 * mm], style=[("VALIGN", (0, 0), (-1, -1), "TOP")]),
         PageBreak(),
         Paragraph("RIWAYAT PERUBAHAN SUSUNAN", title),
     ]
@@ -773,6 +797,7 @@ async def export_products_pdf(user: dict = Depends(get_current_user)):
 
 @router.get("/export/warehouse-stack-cards.pdf")
 async def export_warehouse_stack_cards_pdf(warehouse: str, user: dict = Depends(get_current_user)):
+    require_main_access(user)
     warehouse_code = warehouse.strip().upper()
     allocations = await db.stack_allocations.find({"stackCode": {"$regex": f"^{warehouse_code}/"}}, {"_id": 0}).sort([("stackCode",1),("productName",1)]).to_list(5000)
     by_stack = {}
@@ -803,7 +828,7 @@ async def export_warehouse_stack_cards_pdf(warehouse: str, user: dict = Depends(
             data.append([Paragraph(str(value),center if col in {0,1,2,4,5,6,7} else small) for col,value in enumerate(row)])
         table=LongTable(data,colWidths=[8*mm,20*mm,25*mm,58*mm,20*mm,18*mm,24*mm,24*mm,42*mm,57*mm],repeatRows=1)
         table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),SOFT_HEADER),("TEXTCOLOR",(0,0),(-1,0),colors.white),("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),("GRID",(0,0),(-1,-1),.35,colors.HexColor("#777777")),("VALIGN",(0,0),(-1,-1),"MIDDLE"),("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
-        story += [table, Spacer(1,10*mm), Table([["", _warehouse_signature_block(warehouse_head, signature_data, small, "warehouse-card-sign")]], colWidths=[190 * mm, 65 * mm])]
+        story += [table, Spacer(1,10*mm), Table([[_stack_qr_block(stack_code, small), _warehouse_signature_block(warehouse_head, signature_data, small, "warehouse-card-sign")]], colWidths=[190 * mm, 65 * mm], style=[("VALIGN", (0, 0), (-1, -1), "TOP")])]
         if card_index < len(cards)-1: story.append(PageBreak())
     doc.build(story,onFirstPage=_stack_page,onLaterPages=_stack_page)
     return _pdf_response(buffer,f"kartu_tumpukan_{warehouse_code}.pdf")
@@ -811,6 +836,7 @@ async def export_warehouse_stack_cards_pdf(warehouse: str, user: dict = Depends(
 
 @router.get("/export/stack-card.pdf")
 async def export_stack_card_pdf(stackCode: str, user: dict = Depends(get_current_user)):
+    require_main_access(user)
     code = stackCode.strip().upper()
     items = await db.stack_allocations.find({"stackCode": code}, {"_id": 0}).sort("productName", 1).to_list(1000)
     if not items:
@@ -840,7 +866,7 @@ async def export_stack_card_pdf(stackCode: str, user: dict = Depends(get_current
     widths = [8, 18, 15, 20, 22, 50, 18, 16, 22, 22, 31, 52]
     table = LongTable(data, colWidths=[x * mm for x in widths], repeatRows=1)
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), SOFT_HEADER), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#777777")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-    story += [table, Spacer(1, 10 * mm), Table([["", _warehouse_signature_block(warehouse_head, signature_data, small, "sign")]], colWidths=[190 * mm, 65 * mm])]
+    story += [table, Spacer(1, 10 * mm), Table([[_stack_qr_block(code, small), _warehouse_signature_block(warehouse_head, signature_data, small, "sign")]], colWidths=[190 * mm, 65 * mm], style=[("VALIGN", (0, 0), (-1, -1), "TOP")])]
     story += [PageBreak(), Paragraph("RIWAYAT PERUBAHAN SUSUNAN", title)]
     hdata = [[Paragraph(escape(x), center) for x in ["WAKTU", "AKSI", "PRODUK", "PERHITUNGAN", "JUMLAH PRIMER", "PETUGAS"]]]
     for entry in history:

@@ -5,6 +5,7 @@ import { useData } from '../context/DataContext';
 import { formatNum } from '../mock';
 import api, { apiError, downloadApiFile } from '../lib/api';
 import { hasPermission } from '../lib/permissions';
+import StackViewLinkButton from '../components/StackViewLinkButton';
 import { consignmentStackCodes, defaultConsignmentStack } from '../lib/consignmentLocations';
 
 const inputCls = 'w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563eb]';
@@ -243,7 +244,7 @@ const ConsignmentLocationMap = ({ destination }) => {
           {stacks.map(([stackCode, stackLayouts]) => <div key={stackCode} className="rounded-xl border border-[#334155] bg-[#111827]/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div><div className="font-display font-bold text-lg">{stackCode}</div><div className="text-xs text-[#8b93a1]">{stackLayouts.length} komoditi</div></div>
-              <button disabled={printing === stackCode} onClick={() => printStack(stackCode)} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#2563eb] text-[#93c5fd] text-xs font-semibold disabled:opacity-50"><Download size={14}/>{printing === stackCode ? 'Menyiapkan…' : 'Cetak Kartu Tumpukan'}</button>
+              <StackViewLinkButton stackCode={stackCode} /><button disabled={printing === stackCode} onClick={() => printStack(stackCode)} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#2563eb] text-[#93c5fd] text-xs font-semibold disabled:opacity-50"><Download size={14}/>{printing === stackCode ? 'Menyiapkan…' : 'Cetak Kartu Tumpukan'}</button>
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {stackLayouts.map((layout) => {

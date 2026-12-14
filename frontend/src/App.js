@@ -8,6 +8,7 @@ import PengeluaranReservationPanel from './components/PengeluaranReservationPane
 import OutboundDocumentIntegrityPanel from './components/OutboundDocumentIntegrityPanel';
 import MainWarehouseE2EPanel from './components/MainWarehouseE2EPanel';
 import Login from './pages/Login';
+import PublicStackView from './pages/PublicStackView';
 import DashboardUnified from './pages/DashboardUnified';
 import DaftarProduk from './pages/DaftarProduk';
 import CatatStok from './pages/CatatStok';
@@ -141,6 +142,9 @@ function AppShell() {
 }
 
 function App() {
+  // QR mode is a standalone, read-only surface: no auth bootstrap, menu
+  // loader, operational context, or polling from the main application.
+  if (window.location.pathname.replace(/\/$/, '') === '/lihat-tumpukan') return <PublicStackView />;
   return <DataProvider><AppShell /></DataProvider>;
 }
 
