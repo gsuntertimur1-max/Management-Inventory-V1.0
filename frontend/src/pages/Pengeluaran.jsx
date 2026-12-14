@@ -9,6 +9,7 @@ import api, { apiError, downloadApiFile, printApiFile } from '../lib/api';
 import { stackCodes } from '../lib/warehouses';
 import { hasPermission } from '../lib/permissions';
 import PaginationControls from '../components/PaginationControls';
+import { completeThenPrint } from '../lib/outboundCompletion';
 
 
 const STATUS = {
@@ -90,7 +91,7 @@ const DocumentBalance = ({ documentNo }) => {
 };
 
 const Pengeluaran = () => {
-  const { user, outboundLoads, suratJalan, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundLoads, refreshOutboundSnapshot } = useData();
+  const { user, outboundLoads, suratJalan, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow } = useData();
   const STACKS = stackCodes(settings?.warehouses);
   const navigate = useNavigate();
   const [filter, setFilter] = useState('Semua Status');
@@ -745,21 +746,23 @@ const Pengeluaran = () => {
     if (busyId) return;
     setBusyId(load.id);
     try {
-      const result = await completeOutboundLoad(load.id, payload);
-      const sj = result?.suratJalan;
-      if (sj?.id) {
-        try {
-          await printApiFile(`/export/surat-jalan/${sj.id}.pdf`);
-          toast.success(`Pemuatan selesai · Surat Jalan ${sj.no || ''} diterbitkan · dialog cetak dibuka`);
-        } catch (printError) {
-          toast.warning(`Pemuatan selesai dan Surat Jalan ${sj.no || ''} sudah terbit, tetapi dialog cetak gagal dibuka. Gunakan tombol Cetak Surat Jalan.`);
-        }
-      } else {
-        toast.success(`Pemuatan selesai · Surat Jalan ${sj?.no || ''} diterbitkan`);
-      }
-      setLoadingCompletionModal(null);
+      await completeThenPrint({
+        commit: () => completeOutboundLoad(load.id, payload, { deferRefresh: true }),
+        onSaved: (result) => {
+          setLoadingCompletionModal(null);
+          if (result?.suratJalan?.id) {
+            toast.success(`Pemuatan selesai · Surat Jalan ${result.suratJalan.no || ''} diterbitkan`);
+          } else {
+            toast.warning('Penyelesaian diterima server, tetapi Surat Jalan belum tersedia pada respons. Periksa status pemuatan.');
+          }
+        },
+        print: (sj) => printApiFile(`/export/surat-jalan/${sj.id}.pdf`),
+        onPrintError: () => toast.warning('Pemuatan sudah tersimpan. Gagal mengambil PDF Surat Jalan; gunakan tombol Cetak Surat Jalan.'),
+        refresh: refreshOutboundFlow,
+        onRefreshError: () => toast.warning('Pemuatan sudah tersimpan. Sinkronisasi data belum berhasil; muat ulang sebelum menggunakan saldo atau riwayat.'),
+      });
     } catch (e) {
-      const detail = e?.response?.data?.detail || 'Gagal menyelesaikan pemuatan';
+      const detail = e?.response?.data?.detail || 'Status penyelesaian belum dapat dipastikan. Periksa status pemuatan dan Surat Jalan sebelum mencoba lagi.';
       toast.error(detail);
       if (String(detail).includes('pukul 16.00') && !loadingCompletionModal) {
         setLoadingCompletionModal({

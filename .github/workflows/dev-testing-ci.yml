@@ -2,7 +2,7 @@ name: Dev Testing CI
 
 on:
   push:
-    branches: [dev-testing]
+    branches: [dev-testing, dev-performance]
   workflow_dispatch:
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
 
       - name: Test frontend role permissions
         working-directory: frontend
-        run: CI=true yarn test --watchAll=false --runInBand src/lib/permissions.test.js
+        run: CI=true yarn test --watchAll=false --runInBand src/lib/permissions.test.js src/lib/outboundCompletion.test.js
 
       - uses: actions/setup-python@v5
         with:

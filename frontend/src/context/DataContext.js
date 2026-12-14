@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import api, { setToken, apiError } from '../lib/api';
 import { hasPermission, roleDestination, roleLabel } from '../lib/permissions';
 import { DEFAULT_CATEGORIES } from '../mock';
+import { mergeCompletedOutbound } from '../lib/outboundCompletion';
 
 const DataContext = createContext(null);
 export const useData = () => useContext(DataContext);
@@ -43,6 +44,7 @@ export const DataProvider = ({ children }) => {
   const [consignmentLastSync, setConsignmentLastSync] = useState(null);
   const [consignmentSyncing, setConsignmentSyncing] = useState(false);
   const consignmentSyncInFlight = useRef(false);
+  const outboundSnapshotVersion = useRef(0);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -180,15 +182,17 @@ export const DataProvider = ({ children }) => {
   }, []);
 
   const refreshOutboundSnapshot = useCallback(async () => {
+    const version = outboundSnapshotVersion.current;
     const [loadsRes, sjRes] = await Promise.all([
       api.get('/outbound-loads'),
       api.get('/surat-jalan'),
     ]);
-    setState((prev) => ({
-      ...prev,
-      outboundLoads: loadsRes.data,
-      suratJalan: sjRes.data,
-    }));
+    // An older poll must not overwrite a just-committed vehicle or Surat Jalan.
+    if (version === outboundSnapshotVersion.current) {
+      setState((prev) => version === outboundSnapshotVersion.current
+        ? { ...prev, outboundLoads: loadsRes.data, suratJalan: sjRes.data }
+        : prev);
+    }
     return loadsRes.data;
   }, []);
 
@@ -357,9 +361,13 @@ export const DataProvider = ({ children }) => {
     return data;
   };
 
-  const completeOutboundLoad = async (id, payload = {}) => {
+  const completeOutboundLoad = async (id, payload = {}, { deferRefresh = false } = {}) => {
     const { data } = await api.post(`/outbound-loads/${id}/complete`, payload);
-    await refreshOutboundFlow();
+    outboundSnapshotVersion.current += 1;
+    setState((prev) => mergeCompletedOutbound(prev, data));
+    // Existing callers retain their refresh contract; the print flow explicitly
+    // opts out so it can use the authoritative Surat Jalan returned by the POST.
+    if (!deferRefresh) await refreshOutboundFlow();
     return data;
   };
   const createConsignmentReturn = async (id, payload) => { const { data } = await api.post(`/outbound-loads/${id}/return`, payload); await refreshOutboundFlow(); return data; };
@@ -452,7 +460,7 @@ export const DataProvider = ({ children }) => {
       consignmentLastSync, consignmentSyncing,
       login, logout, ...state, fetchAll,
       addProduct, updateProduct, deleteProduct, addTransaction, addReceipt, recordStockDamage, createSupplierReturn, receiveSupplierReplacement,
-      createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,
+      createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,
       addSupplier, addPO, addUser, updateUser, deleteUser, changeUserPassword, updateSettings, resetData, importCsv,
       addStackAllocation, updateStackAllocation, deleteStackAllocation,
       addStackTreatment,
