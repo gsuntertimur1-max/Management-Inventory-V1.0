@@ -50,6 +50,7 @@ export const DataProvider = ({ children }) => {
   const [initialDataError, setInitialDataError] = useState(false);
   const fetchAllVersion = useRef(0);
   const initialDataReadyRef = useRef(false);
+  const sessionVersion = useRef(0);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -65,17 +66,23 @@ export const DataProvider = ({ children }) => {
     const snapshotVersion = outboundSnapshotVersion.current;
     const isCurrent = () => version === fetchAllVersion.current;
     setInitialDataError(false);
+    const previewRequest = (path, key) => api.get(path).then((response) => {
+      if (isCurrent() && !initialDataReadyRef.current) {
+        setDashboardPreview((previous) => ({ ...previous, [key]: response.data }));
+      }
+      return response;
+    });
     try {
       const scopedDestination = roleDestination(user?.role);
       if (scopedDestination) {
         const [p, consignmentStockRes, consignmentLayoutsRes, consignmentHistoryRes, consignmentOpnamesRes, monitoringStockRes, consignmentDashboardRes, settingsRes] = await Promise.all([
           api.get('/product-catalog'),
-          api.get('/consignment-stock'),
+          previewRequest('/consignment-stock', 'consignmentStock'),
           api.get('/consignment-layouts'),
           api.get('/consignment-layout-history'),
           api.get('/consignment-opnames'),
           api.get('/monitoring-stock'),
-          api.get('/dashboard-consignment-position'),
+          previewRequest('/dashboard-consignment-position', 'consignmentDashboard'),
           api.get('/settings'),
         ]);
         if (!isCurrent()) return;
@@ -92,16 +99,12 @@ export const DataProvider = ({ children }) => {
         });
         initialDataReadyRef.current = true;
         setInitialDataReady(true);
+        setDashboardPreview(null);
         return;
       }
       // Reuse the existing products request for a read-only Dashboard preview.
       // Operational pages keep their original complete-snapshot contract.
-      const productsRequest = api.get('/products').then((response) => {
-        if (isCurrent() && !initialDataReadyRef.current && Array.isArray(response.data)) {
-          setDashboardPreview(response.data);
-        }
-        return response;
-      });
+      const productsRequest = previewRequest('/products', 'products');
       const [p, suppliersRes, sj, loads, po, t, stacks, treatments, consignmentStockRes, consignmentLayoutsRes, consignmentHistoryRes, consignmentOpnamesRes, monitoringStockRes, consignmentDashboardRes, supplierReturnsRes, settingsRes, usersRes] = await Promise.all([
         productsRequest,
         api.get('/suppliers'),
@@ -111,12 +114,12 @@ export const DataProvider = ({ children }) => {
         api.get('/transactions'),
         api.get('/stack-allocations'),
         api.get('/stack-treatments'),
-        api.get('/consignment-stock'),
+        previewRequest('/consignment-stock', 'consignmentStock'),
         api.get('/consignment-layouts'),
         api.get('/consignment-layout-history'),
         api.get('/consignment-opnames'),
         api.get('/monitoring-stock'),
-        api.get('/dashboard-consignment-position'),
+        previewRequest('/dashboard-consignment-position', 'consignmentDashboard'),
         api.get('/supplier-returns'),
         api.get('/settings'),
         hasPermission(user?.role, 'users') ? api.get('/users') : Promise.resolve({ data: [] }),
@@ -243,6 +246,7 @@ export const DataProvider = ({ children }) => {
 
   const refreshConsignmentFlow = useCallback(async () => {
     if (consignmentSyncInFlight.current) return null;
+    const version = sessionVersion.current;
     consignmentSyncInFlight.current = true;
     setConsignmentSyncing(true);
     try {
@@ -251,17 +255,20 @@ export const DataProvider = ({ children }) => {
         api.get('/monitoring-stock'),
         api.get('/dashboard-consignment-position'),
       ]);
-      setState((prev) => ({
+      if (version !== sessionVersion.current) return null;
+      setState((prev) => version === sessionVersion.current ? ({
         ...prev,
         consignmentStock: stockRes.data,
         monitoringStock: monitoringRes.data,
         consignmentDashboard: dashboardRes.data,
-      }));
+      }) : prev);
       setConsignmentLastSync(new Date());
       return stockRes.data;
     } finally {
-      consignmentSyncInFlight.current = false;
-      setConsignmentSyncing(false);
+      if (version === sessionVersion.current) {
+        consignmentSyncInFlight.current = false;
+        setConsignmentSyncing(false);
+      }
     }
   }, []);
 
@@ -358,6 +365,10 @@ export const DataProvider = ({ children }) => {
   const logout = () => {
     api.post('/auth/logout').catch(() => {});
     setToken(null);
+    sessionVersion.current += 1;
+    consignmentSyncInFlight.current = false;
+    setConsignmentLastSync(null);
+    setConsignmentSyncing(false);
     fetchAllVersion.current += 1;
     outboundSnapshotVersion.current += 1;
     initialDataReadyRef.current = false;

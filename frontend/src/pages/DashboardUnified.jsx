@@ -29,9 +29,13 @@ const SummaryCard = ({ icon: Icon, label, value, accent }) => <div className="ca
 const DashboardUnified = () => {
   const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow, dashboardPreview, initialDataReady, initialDataError, fetchAll } = useData();
   const scopedDestination = roleDestination(user?.role);
-  const mainReady = initialDataReady || dashboardPreview !== null;
-  const consignmentReady = initialDataReady || Boolean(consignmentLastSync);
-  const dashboardProducts = initialDataReady ? products : (dashboardPreview || []);
+  const mainReady = initialDataReady || Array.isArray(dashboardPreview?.products);
+  const currentConsignment = initialDataReady || Boolean(consignmentLastSync);
+  const consignmentReady = currentConsignment || Array.isArray(dashboardPreview?.consignmentStock);
+  const positionReady = currentConsignment || dashboardPreview?.consignmentDashboard != null;
+  const dashboardProducts = initialDataReady ? products : (dashboardPreview?.products || []);
+  const dashboardStock = currentConsignment ? consignmentStock : (dashboardPreview?.consignmentStock || []);
+  const dashboardPosition = currentConsignment ? consignmentDashboard : dashboardPreview?.consignmentDashboard;
   const pendingValue = initialDataError ? 'Belum tersinkron' : 'Memuat stok…';
   const SyncStatus = () => <div className="flex flex-wrap items-center gap-2">
     <button
@@ -50,31 +54,31 @@ const DashboardUnified = () => {
     const bazar = {};
     const ecommerce = {};
     (dashboardProducts || []).forEach((product) => addByUnit(main, product.unit, product.stock));
-    (consignmentStock || []).forEach((item) => {
+    (dashboardStock || []).forEach((item) => {
       if (item.destination === 'Gudang Bazar') addByUnit(bazar, item.unit, item.qty);
       if (item.destination === 'Gudang E-commerce') addByUnit(ecommerce, item.unit, item.qty);
     });
     const mainDamaged = {};
     (dashboardProducts || []).forEach((product) => addByUnit(mainDamaged, product.unit, product.damaged || 0));
     return { main, bazar, ecommerce, physical: mergeTotals(main, bazar, ecommerce), mainDamaged };
-  }, [dashboardProducts, consignmentStock]);
+  }, [dashboardProducts, dashboardStock]);
 
   const consignmentPosition = useMemo(() => {
-    const internal = consignmentDashboard?.internal || {};
+    const internal = dashboardPosition?.internal || {};
     const bazar = internal['Gudang Bazar'] || {};
     const ecommerce = internal['Gudang E-commerce'] || {};
-    const external = consignmentDashboard?.externalND || {};
-    const activity = consignmentDashboard?.activityToday || {};
+    const external = dashboardPosition?.externalND || {};
+    const activity = dashboardPosition?.activityToday || {};
     return {
       bazarOutstanding: bazar.outstanding || {},
       ecommerceOutstanding: ecommerce.outstanding || {},
       externalOutstanding: external.outstanding || {},
       internalSoIssued: mergeTotals(bazar.soIssued || {}, ecommerce.soIssued || {}),
-      bazarDamaged: consignmentDashboard?.damagedPhysical?.['Gudang Bazar'] || {},
-      ecommerceDamaged: consignmentDashboard?.damagedPhysical?.['Gudang E-commerce'] || {},
+      bazarDamaged: dashboardPosition?.damagedPhysical?.['Gudang Bazar'] || {},
+      ecommerceDamaged: dashboardPosition?.damagedPhysical?.['Gudang E-commerce'] || {},
       activity,
     };
-  }, [consignmentDashboard]);
+  }, [dashboardPosition]);
 
   if (scopedDestination) {
     const isBazar = scopedDestination === 'Gudang Bazar';
@@ -103,7 +107,7 @@ const DashboardUnified = () => {
         <SummaryCard icon={Warehouse} label="Stok Baik Gudang Utama" value={mainReady ? formatTotals(totals.main) : pendingValue} accent="#3b82f6" />
         <SummaryCard icon={ShoppingBag} label="Stok Baik Bazar" value={consignmentReady ? formatTotals(totals.bazar) : pendingValue} accent="#f59e0b" />
         <SummaryCard icon={Boxes} label="Stok Baik E-commerce" value={consignmentReady ? formatTotals(totals.ecommerce) : pendingValue} accent="#0ea5e9" />
-        <SummaryCard icon={Layers3} label="Total Stok Baik Fisik" value={initialDataReady ? formatTotals(totals.physical) : pendingValue} accent="#22c55e" />
+        <SummaryCard icon={Layers3} label="Total Stok Baik Fisik" value={mainReady && consignmentReady ? formatTotals(totals.physical) : pendingValue} accent="#22c55e" />
       </div>
     </section>
 
@@ -114,9 +118,9 @@ const DashboardUnified = () => {
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <SummaryCard icon={Warehouse} label="Rusak Gudang Utama" value={mainReady ? formatTotals(totals.mainDamaged) : pendingValue} accent="#ef4444" />
-        <SummaryCard icon={ShoppingBag} label="Rusak Bazar" value={consignmentReady ? formatTotals(consignmentPosition.bazarDamaged) : pendingValue} accent="#f97316" />
-        <SummaryCard icon={Boxes} label="Rusak E-commerce" value={consignmentReady ? formatTotals(consignmentPosition.ecommerceDamaged) : pendingValue} accent="#f43f5e" />
-        <SummaryCard icon={Layers3} label="Total Stok Rusak Fisik" value={initialDataReady ? formatTotals(mergeTotals(totals.mainDamaged, consignmentPosition.bazarDamaged, consignmentPosition.ecommerceDamaged)) : pendingValue} accent="#dc2626" />
+        <SummaryCard icon={ShoppingBag} label="Rusak Bazar" value={positionReady ? formatTotals(consignmentPosition.bazarDamaged) : pendingValue} accent="#f97316" />
+        <SummaryCard icon={Boxes} label="Rusak E-commerce" value={positionReady ? formatTotals(consignmentPosition.ecommerceDamaged) : pendingValue} accent="#f43f5e" />
+        <SummaryCard icon={Layers3} label="Total Stok Rusak Fisik" value={mainReady && positionReady ? formatTotals(mergeTotals(totals.mainDamaged, consignmentPosition.bazarDamaged, consignmentPosition.ecommerceDamaged)) : pendingValue} accent="#dc2626" />
       </div>
     </section>
 
@@ -126,10 +130,10 @@ const DashboardUnified = () => {
         
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <SummaryCard icon={ShoppingBag} label="GST → Bazar Belum SO" value={formatTotals(consignmentPosition.bazarOutstanding)} accent="#f59e0b" />
-        <SummaryCard icon={Boxes} label="GST → E-commerce Belum SO" value={formatTotals(consignmentPosition.ecommerceOutstanding)} accent="#0ea5e9" />
-        <SummaryCard icon={Warehouse} label="ND Gudang Lain → Bazar Belum SO" value={formatTotals(consignmentPosition.externalOutstanding)} accent="#a855f7" />
-        <SummaryCard icon={FileCheck2} label="SO Konsinyasi GST Terbit" value={formatTotals(consignmentPosition.internalSoIssued)} accent="#22c55e" />
+        <SummaryCard icon={ShoppingBag} label="GST → Bazar Belum SO" value={positionReady ? formatTotals(consignmentPosition.bazarOutstanding) : pendingValue} accent="#f59e0b" />
+        <SummaryCard icon={Boxes} label="GST → E-commerce Belum SO" value={positionReady ? formatTotals(consignmentPosition.ecommerceOutstanding) : pendingValue} accent="#0ea5e9" />
+        <SummaryCard icon={Warehouse} label="ND Gudang Lain → Bazar Belum SO" value={positionReady ? formatTotals(consignmentPosition.externalOutstanding) : pendingValue} accent="#a855f7" />
+        <SummaryCard icon={FileCheck2} label="SO Konsinyasi GST Terbit" value={positionReady ? formatTotals(consignmentPosition.internalSoIssued) : pendingValue} accent="#22c55e" />
       </div>
     </section>
 
@@ -141,13 +145,13 @@ const DashboardUnified = () => {
         </div>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#f59e0b]"><ShoppingBag size={14}/><span className="text-[10px] font-semibold uppercase">Bazar Terjual</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.bazarSold || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#a855f7]"><PackageCheck size={14}/><span className="text-[10px] font-semibold uppercase">Paket Disalurkan</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.packageDelivered || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#0ea5e9]"><Truck size={14}/><span className="text-[10px] font-semibold uppercase">Ecom Shipped</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.ecomShipped || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#22c55e]"><RotateCcw size={14}/><span className="text-[10px] font-semibold uppercase">Retur Baik</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.returnedGood || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#ef4444]"><RotateCcw size={14}/><span className="text-[10px] font-semibold uppercase">Retur Rusak</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.returnedDamaged || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#60a5fa]"><FileCheck2 size={14}/><span className="text-[10px] font-semibold uppercase">SO GST Hari Ini</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.internalSoIssued || {})}</div></div>
-        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#c084fc]"><FileCheck2 size={14}/><span className="text-[10px] font-semibold uppercase">SO ND Lain Hari Ini</span></div><div className="font-mono font-bold mt-2">{formatTotals(consignmentPosition.activity.externalSoIssued || {})}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#f59e0b]"><ShoppingBag size={14}/><span className="text-[10px] font-semibold uppercase">Bazar Terjual</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.bazarSold || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#a855f7]"><PackageCheck size={14}/><span className="text-[10px] font-semibold uppercase">Paket Disalurkan</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.packageDelivered || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#0ea5e9]"><Truck size={14}/><span className="text-[10px] font-semibold uppercase">Ecom Shipped</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.ecomShipped || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#22c55e]"><RotateCcw size={14}/><span className="text-[10px] font-semibold uppercase">Retur Baik</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.returnedGood || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#ef4444]"><RotateCcw size={14}/><span className="text-[10px] font-semibold uppercase">Retur Rusak</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.returnedDamaged || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#60a5fa]"><FileCheck2 size={14}/><span className="text-[10px] font-semibold uppercase">SO GST Hari Ini</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.internalSoIssued || {}) : pendingValue}</div></div>
+        <div className="rounded-xl border border-[#242f3d] p-3"><div className="flex items-center gap-1.5 text-[#c084fc]"><FileCheck2 size={14}/><span className="text-[10px] font-semibold uppercase">SO ND Lain Hari Ini</span></div><div className="font-mono font-bold mt-2">{positionReady ? formatTotals(consignmentPosition.activity.externalSoIssued || {}) : pendingValue}</div></div>
       </div>
     </section>
 
