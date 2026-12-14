@@ -7,6 +7,8 @@ import { formatNum, formatDate, formatRp } from '../mock';
 import { toast } from 'sonner';
 import { packagingText, totalWeight } from '../lib/packaging';
 import PaginationControls from '../components/PaginationControls';
+import { usePagedRead } from '../lib/usePagedRead';
+import { hasPermission } from '../lib/permissions';
 
 const typeBadge = (type) => {
   if (type === 'MASUK') return { background: 'rgba(34,197,94,.15)', color: '#22c55e' };
@@ -67,7 +69,12 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => 
 }[char]));
 
 const Riwayat = () => {
-  const { transactions, outboundLoads, recordLoadingFeePayment, canWrite } = useData();
+  const { user, recordLoadingFeePayment, canWrite } = useData();
+  const canViewCosts = hasPermission(user?.role, 'costView');
+  const [transactions, setTransactions] = useState([]);
+  const [outboundLoads, setOutboundLoads] = useState([]);
+  const [reportBusy, setReportBusy] = useState('');
+  const [summary, setSummary] = useState(null);
   const [q, setQ] = useState('');
   const [type, setType] = useState('SEMUA');
   const [kondisi, setKondisi] = useState('SEMUA');
@@ -106,43 +113,40 @@ const Riwayat = () => {
       setCostSettlements({ loading: data.loading || [], unloading: data.unloading || [] });
     } catch (error) {
       console.error('cost settlements failed', error);
+      throw error;
     }
   }, []);
 
-  useEffect(() => {
-    loadCostSettlements();
-  }, [loadCostSettlements]);
-
-  const filtered = transactions.filter((t) => {
-    const query = q.toLowerCase();
-    const auditChannel = transactionChannel(t);
-    return (type === 'SEMUA' || t.type === type)
-      && (kondisi === 'SEMUA' || t.kondisi === kondisi)
-      && (channel === 'SEMUA' || auditChannel === channel)
-      && (
-        (t.ref || '').toLowerCase().includes(query)
-        || (t.po_no || '').toLowerCase().includes(query)
-        || (t.product || '').toLowerCase().includes(query)
-        || (t.sku || '').toLowerCase().includes(query)
-        || (t.penerima || '').toLowerCase().includes(query)
-        || (t.correction_reason || '').toLowerCase().includes(query)
-      );
-  });
   const pageSize = 10;
-  const paginatedTransactions = filtered.slice((page - 1) * pageSize, page * pageSize);
-
+  const pageData = usePagedRead('/transactions/page', { page, pageSize, kind: type, kondisi, channel, q: q.slice(0, 200) }, { pollMs: 30000 });
+  const paginatedTransactions = pageData.items;
+  const loadSummary = useCallback(async (signal) => {
+    try {
+      const { data } = await api.get('/transactions/summary', { signal });
+      if (!signal?.aborted) setSummary(data);
+    } catch (error) { if (!signal?.aborted) setSummary(null); }
+  }, []);
   useEffect(() => {
-    setPage(1);
-  }, [q, type, kondisi, channel]);
-
+    const controller = new AbortController();
+    loadSummary(controller.signal);
+    return () => controller.abort();
+  }, [loadSummary]);
+  useEffect(() => { setPage(1); }, [q, type, kondisi, channel]);
   useEffect(() => {
-    const maxPage = Math.max(1, Math.ceil(filtered.length / pageSize));
-    if (page > maxPage) setPage(maxPage);
-  }, [filtered.length, page]);
-
-  const totalIn = transactions.filter((t) => t.type === 'MASUK' && !t.voided).reduce((a, t) => a + Number(t.change || 0), 0);
-  const totalOut = transactions.filter((t) => t.type === 'KELUAR' && !t.voided).reduce((a, t) => a + Number(t.change || 0), 0);
-  const totalCorrections = transactions.filter((t) => t.type === 'KOREKSI').length;
+    if (pageData.status === 'ready' && page > Math.max(1, Math.ceil(pageData.total / pageSize))) setPage(Math.max(1, Math.ceil(pageData.total / pageSize)));
+  }, [pageData.status, pageData.total, page]);
+  const openCostReport = async (kind) => {
+    if (reportBusy || !canViewCosts) return;
+    setReportBusy(kind);
+    try {
+      const endpoint = kind === 'loading' ? '/outbound-loads/loading-cost-rows' : '/transactions/unloading-cost-rows';
+      const [{ data }] = await Promise.all([api.get(endpoint), loadCostSettlements()]);
+      if (!Array.isArray(data)) throw new Error('Data rekap tidak lengkap');
+      if (kind === 'loading') { setOutboundLoads(data); setLoadingOpen(true); }
+      else { setTransactions(data); setUnloadingOpen(true); }
+    } catch (error) { toast.error(apiError(error)); }
+    finally { setReportBusy(''); }
+  };
 
   const unloadingDays = useMemo(() => {
     const days = {};
@@ -313,12 +317,13 @@ const Riwayat = () => {
     }
     setSavingPayment(true);
     try {
-      await recordLoadingFeePayment(feePayment.loadId, {
+      const savedLoad = await recordLoadingFeePayment(feePayment.loadId, {
         amount,
         method: feePayment.method,
         payer: feePayment.payer,
         note: feePayment.note,
       });
+      setOutboundLoads(previous => previous.map(row => row.id === feePayment.loadId ? { ...row, ...savedLoad } : row));
       toast.success('Pembayaran biaya muat berhasil dicatat');
       setFeePayment(null);
     } catch (error) {
@@ -359,7 +364,7 @@ const Riwayat = () => {
           return { ...prev, [settlementModal.kind]: rows };
         });
       }
-      await loadCostSettlements();
+      try { await loadCostSettlements(); } catch (error) { toast.warning('Pembayaran tersimpan. Sinkronisasi ulang rekap belum berhasil.'); }
       toast.success(`Pembayaran ${settlementModal.label} · ${settlementModal.group || 'semua grup'} tanggal ${settlementModal.date} ditandai sudah dibayar`);
       setSettlementModal(null);
     } catch (error) {
@@ -476,9 +481,9 @@ const Riwayat = () => {
           <h1 className="font-display text-4xl font-bold">Riwayat Transaksi Stok</h1>
         </div>
         <div className="flex flex-wrap gap-3">
-          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Masuk Aktif</div><div className="font-mono text-2xl font-bold text-[#22c55e]">+{formatNum(totalIn)}</div></div>
-          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Total Keluar</div><div className="font-mono text-2xl font-bold text-[#ef4444]">{formatNum(totalOut)}</div></div>
-          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Koreksi Audit</div><div className="font-mono text-2xl font-bold text-[#f59e0b]">{formatNum(totalCorrections)}</div></div>
+          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Masuk Aktif</div><div className="font-mono text-2xl font-bold text-[#22c55e]">{summary ? '+' + formatNum(summary.totalIn) : '—'}</div></div>
+          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Total Keluar</div><div className="font-mono text-2xl font-bold text-[#ef4444]">{summary ? formatNum(summary.totalOut) : '—'}</div></div>
+          <div className="card-surface px-5 py-3"><div className="label-mono text-[9px] mb-1">Koreksi Audit</div><div className="font-mono text-2xl font-bold text-[#f59e0b]">{summary ? formatNum(summary.totalCorrections) : '—'}</div></div>
         </div>
       </div>
 
@@ -488,8 +493,8 @@ const Riwayat = () => {
           <select data-testid="riwayat-type-filter" value={type} onChange={(e) => setType(e.target.value)} className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none"><option value="SEMUA">SEMUA TIPE</option><option value="MASUK">PENERIMAAN (MASUK)</option><option value="KELUAR">PENGELUARAN (KELUAR)</option><option value="PENYESUAIAN">PENYESUAIAN</option><option value="KOREKSI">KOREKSI</option></select>
           <select value={channel} onChange={(e) => setChannel(e.target.value)} className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none"><option value="SEMUA">Semua Saluran</option><option value="PSO">PSO</option><option value="KOM">KOM</option></select>
           <select data-testid="riwayat-kondisi-filter" value={kondisi} onChange={(e) => setKondisi(e.target.value)} className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none"><option value="SEMUA">SEMUA KONDISI</option><option value="BAIK">BAIK</option><option value="RUSAK">RUSAK</option><option value="DOKUMEN">DOKUMEN</option></select>
-          <button onClick={() => { setType('MASUK'); setUnloadingOpen(true); }} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-lg border border-[#8a5a16] text-[#fbbf24] hover:bg-[#f59e0b]/10"><DollarSign size={15} /> Rekap Biaya Bongkar</button>
-          <button onClick={() => { setType('KELUAR'); setLoadingOpen(true); }} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-lg border border-[#2563eb] text-[#93c5fd] hover:bg-[#2563eb]/10"><DollarSign size={15} /> Rekap Biaya Muat</button>
+          {canViewCosts && <button disabled={Boolean(reportBusy)} onClick={() => { setType('MASUK'); openCostReport('unloading'); }} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-lg border border-[#8a5a16] text-[#fbbf24] hover:bg-[#f59e0b]/10"><DollarSign size={15} /> {reportBusy === 'unloading' ? 'Memuat rekap…' : 'Rekap Biaya Bongkar'}</button>}
+          {canViewCosts && <button disabled={Boolean(reportBusy)} onClick={() => { setType('KELUAR'); openCostReport('loading'); }} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-lg border border-[#2563eb] text-[#93c5fd] hover:bg-[#2563eb]/10"><DollarSign size={15} /> {reportBusy === 'loading' ? 'Memuat rekap…' : 'Rekap Biaya Muat'}</button>}
           <div className="flex flex-wrap items-end gap-2 rounded-lg border border-[#242f3d] bg-[#0b0f17] p-2">
             <div>
               <label className="text-[9px] text-[#8b93a1] block mb-1">Dari Tanggal</label>
@@ -508,7 +513,7 @@ const Riwayat = () => {
           <table className="w-full text-sm tbl">
             <thead><tr className="text-left border-b border-[#1a222e]">{['Waktu', 'No. Referensi', 'Saluran', 'Rangkaian Dokumen', 'No. PO', 'Antrian', 'Tipe', 'Kondisi', 'Produk', 'Perubahan', 'Kadaluarsa', 'Pihak Terkait', 'Dicatat Oleh', 'Bukti Timbang'].map((h) => <th key={h} className="py-2.5 pr-4 font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
             <tbody>
-              {filtered.length === 0 ? <tr><td colSpan={14} className="py-8 text-center text-[#6b7688]">Belum ada transaksi yang sesuai filter.</td></tr> : paginatedTransactions.map((t, rowIndex) => {
+              {pageData.status !== 'ready' ? <tr><td colSpan={14} className="py-8 text-center">{pageData.status === 'error' ? <button className="underline" onClick={pageData.reload}>Gagal memuat riwayat. Coba lagi.</button> : 'Memuat riwayat…'}</td></tr> : paginatedTransactions.length === 0 ? <tr><td colSpan={14} className="py-8 text-center text-[#6b7688]">Belum ada transaksi yang sesuai filter.</td></tr> : paginatedTransactions.map((t, rowIndex) => {
                 const auditChannel = transactionChannel(t);
                 const badge = typeBadge(t.type);
                 return (
@@ -537,7 +542,7 @@ const Riwayat = () => {
             </tbody>
           </table>
         </div>
-        <PaginationControls page={page} totalItems={filtered.length} pageSize={pageSize} onChange={setPage} label="transaksi" />
+        <PaginationControls page={page} totalItems={pageData.total} pageSize={pageSize} onChange={setPage} label="transaksi" />
       </div>
 
       {loadingOpen && createPortal(

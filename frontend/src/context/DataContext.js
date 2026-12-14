@@ -54,6 +54,7 @@ export const DataProvider = ({ children }) => {
   const sessionVersion = useRef(0);
   const [activeRoute, setActiveRoute] = useState(null);
   const activeRouteRef = useRef(null);
+  const [outboundRevision, setOutboundRevision] = useState(0);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -157,6 +158,19 @@ export const DataProvider = ({ children }) => {
   }, []);
 
   const refreshOutboundFlow = useCallback(async () => {
+    if (activeRouteRef.current === '/pengeluaran') {
+      const session = sessionVersion.current;
+      const version = fetchAllVersion.current;
+      setOutboundRevision(n => n + 1);
+      try {
+        const { data } = await api.get('/stack-allocations');
+        setState(prev => session === sessionVersion.current && version === fetchAllVersion.current ? { ...prev, stackAllocations: data } : prev);
+      } catch (error) {
+        // The mutation is already committed; page refresh has its own retry state.
+        console.warn('post-commit stack refresh failed', error);
+      }
+      return;
+    }
     const [loadsRes, sjRes, productsRes, transactionsRes, stacksRes, consignmentRes, monitoringRes] = await Promise.all([
       api.get('/outbound-loads'),
       api.get('/surat-jalan'),
@@ -179,6 +193,7 @@ export const DataProvider = ({ children }) => {
   }, []);
 
   const refreshOutboundLoads = useCallback(async () => {
+    if (activeRouteRef.current === '/pengeluaran') { setOutboundRevision(n => n + 1); return []; }
     const { data } = await api.get('/outbound-loads');
     setState((prev) => ({ ...prev, outboundLoads: data }));
     return data;
@@ -200,6 +215,14 @@ export const DataProvider = ({ children }) => {
   }, []);
 
   const refreshOutboundAfterCompletion = useCallback(async (result) => {
+    if (activeRouteRef.current === '/pengeluaran') {
+      setOutboundRevision(n => n + 1);
+      const session = sessionVersion.current;
+      const version = fetchAllVersion.current;
+      const { data } = await api.get('/stack-allocations');
+      setState(prev => session === sessionVersion.current && version === fetchAllVersion.current ? { ...prev, stackAllocations: data } : prev);
+      return;
+    }
     const version = fetchAllVersion.current;
     const session = sessionVersion.current;
     const refreshAllocation = async () => {
@@ -357,6 +380,7 @@ export const DataProvider = ({ children }) => {
     setConsignmentSyncing(false);
     activeRouteRef.current = null;
     setActiveRoute(null);
+    setOutboundRevision(0);
     fetchAllVersion.current += 1;
     outboundSnapshotVersion.current += 1;
     initialDataReadyRef.current = false;
@@ -384,6 +408,7 @@ export const DataProvider = ({ children }) => {
 
   const startOutboundLoad = async (id) => {
     const { data } = await api.post(`/outbound-loads/${id}/start`);
+    setOutboundRevision(n => n + 1);
     setState((prev) => ({
       ...prev,
       outboundLoads: prev.outboundLoads.map((item) => item.id === id ? data : item),
@@ -411,6 +436,7 @@ export const DataProvider = ({ children }) => {
   const editOutboundLoad = async (id, payload) => { const { data } = await api.put(`/outbound-loads/${id}/edit`, payload); await refreshOutboundLoads(); return data; };
   const recordLoadingFeePayment = async (id, payload) => {
     const { data } = await api.post(`/outbound-loads/${id}/loading-fee-payment`, payload);
+    setOutboundRevision(n => n + 1);
     setState((prev) => ({
       ...prev,
       outboundLoads: prev.outboundLoads.map((item) => item.id === id ? data : item),
@@ -487,7 +513,7 @@ export const DataProvider = ({ children }) => {
       canManageUsers: hasPermission(user?.role, 'users'),
       canManageSettings: hasPermission(user?.role, 'settings'),
       theme, setTheme,
-      consignmentLastSync, consignmentSyncing,
+      consignmentLastSync, consignmentSyncing, outboundRevision,
       login, logout, ...state, fetchAll, loadRouteData, dashboardPreview, initialDataReady, initialDataError, refreshInventoryFlow, refreshInboundPage,
       addProduct, updateProduct, deleteProduct, addTransaction, addReceipt, recordStockDamage, createSupplierReturn, receiveSupplierReplacement,
       createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow, refreshOutboundAfterCompletion, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,

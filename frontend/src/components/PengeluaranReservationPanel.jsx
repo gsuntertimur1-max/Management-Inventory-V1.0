@@ -5,7 +5,7 @@ import { formatNum } from '../mock';
 import api from '../lib/api';
 
 const PengeluaranReservationPanel = () => {
-  const { outboundLoads } = useData();
+  const { outboundRevision } = useData();
   const [data, setData] = useState({ rows: [], unassigned: [], summary: {} });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -31,10 +31,10 @@ const PengeluaranReservationPanel = () => {
     if (!loading) loadReservations(false);
     // Refresh after outbound context changes so the server remains the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outboundLoads]);
+  }, [outboundRevision]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => loadReservations(false), 15000);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) loadReservations(false); }, 30000);
     return () => window.clearInterval(timer);
   }, [loadReservations]);
 

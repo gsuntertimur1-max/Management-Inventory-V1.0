@@ -10,6 +10,7 @@ import { stackCodes } from '../lib/warehouses';
 import { hasPermission } from '../lib/permissions';
 import PaginationControls from '../components/PaginationControls';
 import { completeThenPrint } from '../lib/outboundCompletion';
+import { usePagedRead } from '../lib/usePagedRead';
 
 
 const STATUS = {
@@ -91,10 +92,10 @@ const DocumentBalance = ({ documentNo }) => {
 };
 
 const Pengeluaran = () => {
-  const { user, outboundLoads, suratJalan, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundAfterCompletion } = useData();
+  const { user, outboundRevision, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundAfterCompletion } = useData();
   const STACKS = stackCodes(settings?.warehouses);
   const navigate = useNavigate();
-  const [filter, setFilter] = useState('Semua Status');
+  const [filter, setFilter] = useState('Aktif');
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState('');
   const [documentModal, setDocumentModal] = useState(null);
@@ -108,68 +109,33 @@ const Pengeluaran = () => {
   const [documentNumberCorrectionModal, setDocumentNumberCorrectionModal] = useState(null);
   const [loadingCompletionModal, setLoadingCompletionModal] = useState(null);
   const [page, setPage] = useState(1);
-  const outboundSyncInFlight = useRef(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryState, setSummaryState] = useState({ status: 'idle', rows: [] });
   const isSuperadmin = user?.role === 'Administrator' || user?.role === 'Superadmin';
   const canOperateOutbound = hasPermission(user?.role, 'outbound');
 
-  const list = outboundLoads.filter((load) => {
-    const needle = query.trim().toLowerCase();
-    const searchable = [load.ref, ...(load.documents || []), load.document_type, load.party, load.polisi, load.pengambil, ...(load.document_links || []).flatMap((link) => [link.no, link.type]), ...(load.items || []).flatMap((item) => [item.name, item.sku, item.documentNo])].filter(Boolean).join(' ').toLowerCase();
-    return (filter === 'Semua Status' || load.status === filter) && (!needle || searchable.includes(needle));
-  });
   const pageSize = 10;
-  const paginatedList = list.slice((page - 1) * pageSize, page * pageSize);
+  const result = usePagedRead('/outbound-loads/page', { page, pageSize, status: filter, q: query.trim().slice(0, 200) },
+    { refreshKey: outboundRevision, paused: Boolean(busyId || costBusy), pollMs: 30000 });
+  const paginatedList = result.items;
+  const suratJalan = result.suratJalan;
+  useEffect(() => { setPage(1); }, [filter, query]);
+  useEffect(() => {
+    if (result.status === 'ready') {
+      const maxPage = Math.max(1, Math.ceil(result.total / pageSize));
+      if (page > maxPage) setPage(maxPage);
+    }
+  }, [result.status, result.total, page]);
 
   useEffect(() => {
-    setPage(1);
-  }, [filter, query]);
-
-  useEffect(() => {
-    const maxPage = Math.max(1, Math.ceil(list.length / pageSize));
-    if (page > maxPage) setPage(maxPage);
-  }, [list.length, page]);
-
-  useEffect(() => {
-    if (!refreshOutboundSnapshot) return undefined;
-    let timerId = null;
-
-    const syncIfVisible = async () => {
-      if (document.visibilityState !== 'visible' || !navigator.onLine || outboundSyncInFlight.current) return;
-      outboundSyncInFlight.current = true;
-      try {
-        await refreshOutboundSnapshot();
-      } catch (error) {
-        if (process.env.NODE_ENV !== 'production') console.debug('outbound auto-sync skipped', error);
-      } finally {
-        outboundSyncInFlight.current = false;
-      }
-    };
-
-    const startTimer = () => {
-      if (timerId) window.clearInterval(timerId);
-      timerId = window.setInterval(syncIfVisible, 30000);
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        syncIfVisible();
-        startTimer();
-      } else if (timerId) {
-        window.clearInterval(timerId);
-        timerId = null;
-      }
-    };
-
-    // Route loader has already loaded the initial outbound snapshot.
-    startTimer();
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('online', syncIfVisible);
-    return () => {
-      if (timerId) window.clearInterval(timerId);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('online', syncIfVisible);
-    };
-  }, [refreshOutboundSnapshot]);
+    if (!summaryOpen) { setSummaryState({ status: 'idle', rows: [] }); return undefined; }
+    const controller = new AbortController();
+    setSummaryState({ status: 'loading', rows: [] });
+    api.get('/outbound-loads/consignment-summary-sources', { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setSummaryState({ status: 'ready', rows: data }); })
+      .catch(() => { if (!controller.signal.aborted) setSummaryState({ status: 'error', rows: [] }); });
+    return () => controller.abort();
+  }, [summaryOpen, outboundRevision]);
 
   const findFinalSJ = (load) => suratJalan.find((sj) => sj.id === load.surat_jalan_id || sj.load_id === load.id);
   const printBon = (load) => printApiFile(`/export/bon-muat-v2/${load.id}.pdf`).catch((e) => toast.error(apiError(e)));
@@ -212,7 +178,7 @@ const Pengeluaran = () => {
     const linkSource = link.sourceDocumentNo || load.ref || '';
     return linkSource === sourceDocumentNo ? [{ ...link, historyItems: link.items || [] }] : [];
   });
-  const consignmentSummary = Object.values(outboundLoads.filter((load) => ['MEMO', 'ND'].includes(load.document_type) && load.consignment_destination && load.status === 'Selesai').reduce((result, load) => {
+  const consignmentSummary = Object.values(summaryState.rows.filter((load) => ['MEMO', 'ND'].includes(load.document_type) && load.consignment_destination && load.status === 'Selesai').reduce((result, load) => {
     (load.documents || [load.ref]).forEach((sourceDocumentNo) => sourceItemsFor(load, sourceDocumentNo).forEach((item) => {
       const qty = remainingQty(load, item, sourceDocumentNo);
       if (qty <= 0) return;
@@ -245,15 +211,16 @@ const Pengeluaran = () => {
       return total + (link.items || []).filter((item) => item.productId === productId).reduce((sum, item) => sum + Number(item.qty || 0), 0);
     }, 0);
 
-  const soSourceRowsFor = (anchorLoad, correctionBatchId = '') => {
+  const soSourceRowsFor = (anchorLoad, correctionBatchId = '', sourceLoads = []) => {
     const anchorSourceDocument = (anchorLoad.documents || [anchorLoad.ref])[0] || anchorLoad.ref || '';
-    return outboundLoads
+    return sourceLoads
     .filter((load) => load.status === 'Selesai' && load.document_type === anchorLoad.document_type)
     .flatMap((load) => (load.documents || [load.ref]).flatMap((sourceDocumentNo) => sourceItemsFor(load, sourceDocumentNo).map((item) => {
       const currentQty = correctionBatchId ? settlementQtyFor(load, correctionBatchId, sourceDocumentNo, item.productId) : 0;
       const available = remainingQty(load, item, sourceDocumentNo) + currentQty;
       return {
         loadId: load.id,
+        bonNo: load.bon_no,
         sourceDocumentNo,
         productId: item.productId,
         name: item.name,
@@ -280,7 +247,8 @@ const Pengeluaran = () => {
     });
   };
 
-  const openSettlementCorrection = (load) => {
+  const openSettlementCorrection = async (load) => {
+    if (busyId) return;
     const localLinks = (load.document_links || []).filter((link) => link.type === 'SO' && link.settlementBatchId);
     if (!localLinks.length) {
       toast.error('Tautan SO ini belum memiliki batch koreksi');
@@ -288,13 +256,16 @@ const Pengeluaran = () => {
     }
     const link = localLinks[localLinks.length - 1];
     const batchId = link.settlementBatchId;
-    const batchLinks = outboundLoads.flatMap((row) => (row.document_links || [])
+    setBusyId(load.id);
+    try {
+    const { data: sourceLoads } = await api.get('/outbound-loads/settlement-sources', { params: { documentType: load.document_type } });
+    const batchLinks = sourceLoads.flatMap((row) => (row.document_links || [])
       .filter((entry) => entry.type === 'SO' && entry.settlementBatchId === batchId));
     const sourceDocuments = new Set(batchLinks.flatMap((entry) => {
       if (Array.isArray(entry.sources)) return entry.sources.map((source) => source.sourceDocumentNo).filter(Boolean);
       return [entry.sourceDocumentNo].filter(Boolean);
     }));
-    const sources = soSourceRowsFor(load, batchId).filter((row) => sourceDocuments.has(row.sourceDocumentNo));
+    const sources = soSourceRowsFor(load, batchId, sourceLoads).filter((row) => sourceDocuments.has(row.sourceDocumentNo));
     setSettlementCorrectionModal({
       load,
       batchId,
@@ -304,6 +275,7 @@ const Pengeluaran = () => {
       reason: '',
       sources,
     });
+    } catch (error) { toast.error(apiError(error)); } finally { setBusyId(''); }
   };
 
   const updateSettlementCorrectionSource = (index, patch) => setSettlementCorrectionModal((prev) => ({
@@ -372,11 +344,16 @@ const Pengeluaran = () => {
     }
   };
 
-  const openLinkedDocument = (load, mode) => {
+  const openLinkedDocument = async (load, mode) => {
+    if (busyId) return;
     const documents = load.documents || [load.ref];
     let sourceDocumentNo = documents[0] || '';
     if (mode === 'SO') {
-      setDocumentModal({ load, mode, documentNo: '', party: '', note: '', sources: soSourceRowsFor(load) });
+      setBusyId(load.id);
+      try {
+        const { data: sourceLoads } = await api.get('/outbound-loads/settlement-sources', { params: { documentType: load.document_type } });
+        setDocumentModal({ load, mode, documentNo: '', party: '', note: '', sources: soSourceRowsFor(load, '', sourceLoads) });
+      } catch (error) { toast.error(apiError(error)); } finally { setBusyId(''); }
       return;
     }
     if (mode === 'CR') {
@@ -834,26 +811,26 @@ const Pengeluaran = () => {
         <button onClick={() => navigate('/antrian')} className="inline-flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-lg border border-[#242f3d] hover:bg-[#141a24]"><MonitorSmartphone size={15} /> Layar Antrian</button>
       </div>
 
-      {consignmentSummary.length > 0 && <details className="card-surface border border-[#1f3657] group">
+      {<details onToggle={(event) => setSummaryOpen(event.currentTarget.open)} className="card-surface border border-[#1f3657] group">
         <summary className="cursor-pointer list-none p-4 sm:p-5 flex items-center justify-between gap-3 select-none">
           <div>
             <div className="label-mono text-[10px] text-[#93c5fd]">Persediaan di luar stok gudang utama</div>
             <div className="font-display text-base sm:text-lg font-bold mt-1">Stok Konsinyasi Unit 18</div>
           </div>
           <div className="flex items-center gap-2 text-xs text-[#93c5fd]">
-            <span>{consignmentSummary.length} saldo</span>
+            <span>{summaryState.status === 'ready' ? `${consignmentSummary.length} saldo` : 'Buka untuk memuat'}</span>
             <span className="text-lg transition-transform group-open:rotate-180">⌄</span>
           </div>
         </summary>
         <div className="border-t border-[#1f3657] p-4 sm:p-5 pt-3">
-          <div className="overflow-x-auto"><table className="w-full text-xs tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2 pr-4">Tujuan</th><th className="py-2 pr-4">Zona</th><th className="py-2 pr-4">Komoditas</th><th className="py-2 text-right">Sisa Konsinyasi</th></tr></thead><tbody>{consignmentSummary.map((item) => <tr key={`${item.destination}-${item.zone}-${item.name}`} className="border-b border-[#131a24]"><td className="py-2.5 pr-4">{item.destination}</td><td className="py-2.5 pr-4 font-mono text-[#93c5fd]">{item.zone}</td><td className="py-2.5 pr-4">{item.name}</td><td className="py-2.5 text-right font-mono font-semibold">{formatNum(item.qty)} {item.unit}</td></tr>)}</tbody></table></div>
+          {summaryState.status !== 'ready' ? <div role="status" className="text-xs">{summaryState.status === 'error' ? 'Gagal memuat. Tutup dan buka kembali.' : 'Memuat saldo konsinyasi…'}</div> : <div className="overflow-x-auto"><table className="w-full text-xs tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2 pr-4">Tujuan</th><th className="py-2 pr-4">Zona</th><th className="py-2 pr-4">Komoditas</th><th className="py-2 text-right">Sisa Konsinyasi</th></tr></thead><tbody>{consignmentSummary.map((item) => <tr key={`${item.destination}-${item.zone}-${item.name}`} className="border-b border-[#131a24]"><td className="py-2.5 pr-4">{item.destination}</td><td className="py-2.5 pr-4 font-mono text-[#93c5fd]">{item.zone}</td><td className="py-2.5 pr-4">{item.name}</td><td className="py-2.5 text-right font-mono font-semibold">{formatNum(item.qty)} {item.unit}</td></tr>)}</tbody></table></div>}
         </div>
       </details>}
 
       <div className="card-surface p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="relative min-w-[280px] flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6b7688]" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari SO / CT / TM / Memo / produk..." className="w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg pl-9 pr-3 py-2.5 text-sm outline-none focus:border-[#2563eb]" /></div>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none"><option>Semua Status</option><option>Menunggu</option><option>Sedang Dimuat</option><option>Selesai</option></select>
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none"><option>Aktif</option><option>Semua Status</option><option>Menunggu</option><option>Sedang Dimuat</option><option>Selesai</option><option>Dibatalkan</option></select>
           
         </div>
 
@@ -861,7 +838,7 @@ const Pengeluaran = () => {
           <table className="w-full text-sm tbl">
             <thead><tr className="text-left border-b border-[#1a222e]">{['Antrian', 'Bon Muat', 'Waktu', 'Tujuan', 'Pengambil', 'No. Polisi', 'Barang', 'Pemuatan', 'Status', 'Dokumen & Rangkaian', 'Aksi'].map((h) => <th key={h} className="py-2.5 pr-4 font-semibold whitespace-nowrap">{h}</th>)}</tr></thead>
             <tbody>
-              {list.length === 0 ? <tr><td colSpan={11} className="py-8 text-center text-[#6b7688]">Belum ada antrian pengeluaran.</td></tr> : paginatedList.map((load) => {
+              {result.status !== 'ready' ? <tr><td colSpan={11} className="py-8 text-center">{result.status === 'error' ? <button className="underline" onClick={result.reload}>Gagal memuat kendaraan. Coba lagi.</button> : 'Memuat kendaraan…'}</td></tr> : paginatedList.length === 0 ? <tr><td colSpan={11} className="py-8 text-center text-[#6b7688]">Tidak ada kendaraan sesuai filter. Pilih Semua Status untuk riwayat.</td></tr> : paginatedList.map((load) => {
                 const sj = findFinalSJ(load);
                 const st = STATUS[load.status] || STATUS.Menunggu;
                 return (
@@ -917,7 +894,7 @@ const Pengeluaran = () => {
             </tbody>
           </table>
         </div>
-        <PaginationControls page={page} totalItems={list.length} pageSize={pageSize} onChange={setPage} label="pengeluaran" />
+        <PaginationControls page={page} totalItems={result.total} pageSize={pageSize} onChange={setPage} label="pengeluaran" />
       </div>
       <Dialog open={Boolean(loadingCompletionModal)} onOpenChange={(open) => { if (!open && !busyId) setLoadingCompletionModal(null); }}>
         <DialogContent className="max-w-xl border-[#242f3d] bg-[#0d121b] text-[#e7ebf2]">
@@ -1089,7 +1066,7 @@ const Pengeluaran = () => {
                   <div>
                     <div className="font-mono text-xs text-[#93c5fd]">{row.sourceDocumentNo}</div>
                     <div className="text-sm font-semibold">{row.name}</div>
-                    <div className="text-[10px] text-[#8b93a1]">Pemuatan {outboundLoads.find((load) => load.id === row.loadId)?.bon_no || row.loadId}</div>
+                    <div className="text-[10px] text-[#8b93a1]">Pemuatan {row.bonNo || row.loadId}</div>
                   </div>
                   <div className="text-right text-xs">
                     <div className="text-[#8b93a1]">Alokasi sebelumnya</div>

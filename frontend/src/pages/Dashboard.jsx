@@ -54,8 +54,9 @@ const useDeferredRows = (url, open) => {
     setResult({ status: 'loading', rows: [] });
     api.get(url, { signal: controller.signal }).then(({ data }) => {
       if (!controller.signal.aborted) {
-        if (!Array.isArray(data)) throw new Error('Respons daftar tidak valid');
-        setResult({ status: 'ready', rows: data });
+        const rows = Array.isArray(data) ? data : data?.items;
+        if (!Array.isArray(rows)) throw new Error('Respons daftar tidak valid');
+        setResult({ status: 'ready', rows });
       }
     }).catch(() => {
       if (!controller.signal.aborted) setResult({ status: 'error', rows: [] });
@@ -79,7 +80,7 @@ const Dashboard = () => {
   const [ecomCardOpen, setEcomCardOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const documentDetail = useDeferredRows('/outbound-loads', pendingDocsOpen);
-  const activityDetail = useDeferredRows('/transactions', activityOpen);
+  const activityDetail = useDeferredRows('/transactions/page?page=1&pageSize=8', activityOpen);
   const outboundLoads = documentDetail.rows;
   const transactions = activityDetail.rows;
 
