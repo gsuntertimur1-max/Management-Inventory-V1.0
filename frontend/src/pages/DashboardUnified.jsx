@@ -27,8 +27,12 @@ const SummaryCard = ({ icon: Icon, label, value, accent }) => <div className="ca
 </div>;
 
 const DashboardUnified = () => {
-  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow } = useData();
+  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow, dashboardPreview, initialDataReady, initialDataError, fetchAll } = useData();
   const scopedDestination = roleDestination(user?.role);
+  const mainReady = initialDataReady || dashboardPreview !== null;
+  const consignmentReady = initialDataReady || Boolean(consignmentLastSync);
+  const dashboardProducts = initialDataReady ? products : (dashboardPreview || []);
+  const pendingValue = initialDataError ? 'Belum tersinkron' : 'Memuat stok…';
   const SyncStatus = () => <div className="flex flex-wrap items-center gap-2">
     <button
       type="button"
@@ -45,15 +49,15 @@ const DashboardUnified = () => {
     const main = {};
     const bazar = {};
     const ecommerce = {};
-    (products || []).forEach((product) => addByUnit(main, product.unit, product.stock));
+    (dashboardProducts || []).forEach((product) => addByUnit(main, product.unit, product.stock));
     (consignmentStock || []).forEach((item) => {
       if (item.destination === 'Gudang Bazar') addByUnit(bazar, item.unit, item.qty);
       if (item.destination === 'Gudang E-commerce') addByUnit(ecommerce, item.unit, item.qty);
     });
     const mainDamaged = {};
-    (products || []).forEach((product) => addByUnit(mainDamaged, product.unit, product.damaged || 0));
+    (dashboardProducts || []).forEach((product) => addByUnit(mainDamaged, product.unit, product.damaged || 0));
     return { main, bazar, ecommerce, physical: mergeTotals(main, bazar, ecommerce), mainDamaged };
-  }, [products, consignmentStock]);
+  }, [dashboardProducts, consignmentStock]);
 
   const consignmentPosition = useMemo(() => {
     const internal = consignmentDashboard?.internal || {};
@@ -80,7 +84,7 @@ const DashboardUnified = () => {
       <section>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-2"><div className="label-mono">Area Kerja</div><SyncStatus /></div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <SummaryCard icon={isBazar ? ShoppingBag : Boxes} label={isBazar ? 'Stok Bazar' : 'Stok E-commerce'} value={formatTotals(own)} accent={isBazar ? '#f59e0b' : '#0ea5e9'} />
+          <SummaryCard icon={isBazar ? ShoppingBag : Boxes} label={isBazar ? 'Stok Bazar' : 'Stok E-commerce'} value={consignmentReady ? formatTotals(own) : pendingValue} accent={isBazar ? '#f59e0b' : '#0ea5e9'} />
           <SummaryCard icon={Layers3} label="Ruang Lingkup Akses" value={isBazar ? 'BAZAR' : 'E-COM'} accent="#22c55e" />
         </div>
       </section>
@@ -96,10 +100,10 @@ const DashboardUnified = () => {
     <section>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-2"><div className="label-mono">Posisi Persediaan Fisik</div><SyncStatus /></div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <SummaryCard icon={Warehouse} label="Stok Baik Gudang Utama" value={formatTotals(totals.main)} accent="#3b82f6" />
-        <SummaryCard icon={ShoppingBag} label="Stok Baik Bazar" value={formatTotals(totals.bazar)} accent="#f59e0b" />
-        <SummaryCard icon={Boxes} label="Stok Baik E-commerce" value={formatTotals(totals.ecommerce)} accent="#0ea5e9" />
-        <SummaryCard icon={Layers3} label="Total Stok Baik Fisik" value={formatTotals(totals.physical)} accent="#22c55e" />
+        <SummaryCard icon={Warehouse} label="Stok Baik Gudang Utama" value={mainReady ? formatTotals(totals.main) : pendingValue} accent="#3b82f6" />
+        <SummaryCard icon={ShoppingBag} label="Stok Baik Bazar" value={consignmentReady ? formatTotals(totals.bazar) : pendingValue} accent="#f59e0b" />
+        <SummaryCard icon={Boxes} label="Stok Baik E-commerce" value={consignmentReady ? formatTotals(totals.ecommerce) : pendingValue} accent="#0ea5e9" />
+        <SummaryCard icon={Layers3} label="Total Stok Baik Fisik" value={initialDataReady ? formatTotals(totals.physical) : pendingValue} accent="#22c55e" />
       </div>
     </section>
 
@@ -109,10 +113,10 @@ const DashboardUnified = () => {
         
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <SummaryCard icon={Warehouse} label="Rusak Gudang Utama" value={formatTotals(totals.mainDamaged)} accent="#ef4444" />
-        <SummaryCard icon={ShoppingBag} label="Rusak Bazar" value={formatTotals(consignmentPosition.bazarDamaged)} accent="#f97316" />
-        <SummaryCard icon={Boxes} label="Rusak E-commerce" value={formatTotals(consignmentPosition.ecommerceDamaged)} accent="#f43f5e" />
-        <SummaryCard icon={Layers3} label="Total Stok Rusak Fisik" value={formatTotals(mergeTotals(totals.mainDamaged, consignmentPosition.bazarDamaged, consignmentPosition.ecommerceDamaged))} accent="#dc2626" />
+        <SummaryCard icon={Warehouse} label="Rusak Gudang Utama" value={mainReady ? formatTotals(totals.mainDamaged) : pendingValue} accent="#ef4444" />
+        <SummaryCard icon={ShoppingBag} label="Rusak Bazar" value={consignmentReady ? formatTotals(consignmentPosition.bazarDamaged) : pendingValue} accent="#f97316" />
+        <SummaryCard icon={Boxes} label="Rusak E-commerce" value={consignmentReady ? formatTotals(consignmentPosition.ecommerceDamaged) : pendingValue} accent="#f43f5e" />
+        <SummaryCard icon={Layers3} label="Total Stok Rusak Fisik" value={initialDataReady ? formatTotals(mergeTotals(totals.mainDamaged, consignmentPosition.bazarDamaged, consignmentPosition.ecommerceDamaged)) : pendingValue} accent="#dc2626" />
       </div>
     </section>
 
@@ -148,7 +152,7 @@ const DashboardUnified = () => {
     </section>
 
     <OperationalOutstandingPanel />
-    <Dashboard />
+    {initialDataReady ? <Dashboard /> : <section className="card-surface p-4 text-sm" role="status">{initialDataError ? <><span>Riwayat belum tersinkron. Saldo awal tidak mewakili seluruh data operasional. </span><button type="button" className="underline" onClick={() => fetchAll()}>Coba lagi</button></> : 'Memuat riwayat dan data operasional…'}</section>}
   </div>;
 };
 

@@ -147,7 +147,7 @@ const Pengeluaran = () => {
 
     const startTimer = () => {
       if (timerId) window.clearInterval(timerId);
-      timerId = window.setInterval(syncIfVisible, 5000);
+      timerId = window.setInterval(syncIfVisible, 30000);
     };
 
     const handleVisibility = () => {

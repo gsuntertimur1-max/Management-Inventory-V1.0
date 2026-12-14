@@ -45,6 +45,11 @@ export const DataProvider = ({ children }) => {
   const [consignmentSyncing, setConsignmentSyncing] = useState(false);
   const consignmentSyncInFlight = useRef(false);
   const outboundSnapshotVersion = useRef(0);
+  const [dashboardPreview, setDashboardPreview] = useState(null);
+  const [initialDataReady, setInitialDataReady] = useState(false);
+  const [initialDataError, setInitialDataError] = useState(false);
+  const fetchAllVersion = useRef(0);
+  const initialDataReadyRef = useRef(false);
 
   const setTheme = useCallback((nextTheme) => {
     setThemeState(nextTheme === 'light' ? 'light' : 'dark');
@@ -56,6 +61,10 @@ export const DataProvider = ({ children }) => {
   }, [theme]);
 
   const fetchAll = useCallback(async () => {
+    const version = ++fetchAllVersion.current;
+    const snapshotVersion = outboundSnapshotVersion.current;
+    const isCurrent = () => version === fetchAllVersion.current;
+    setInitialDataError(false);
     try {
       const scopedDestination = roleDestination(user?.role);
       if (scopedDestination) {
@@ -69,6 +78,7 @@ export const DataProvider = ({ children }) => {
           api.get('/dashboard-consignment-position'),
           api.get('/settings'),
         ]);
+        if (!isCurrent()) return;
         setState({
           ...EMPTY,
           products: p.data,
@@ -80,10 +90,20 @@ export const DataProvider = ({ children }) => {
           consignmentDashboard: consignmentDashboardRes.data,
           settings: { ...DEFAULT_SETTINGS, ...settingsRes.data },
         });
+        initialDataReadyRef.current = true;
+        setInitialDataReady(true);
         return;
       }
+      // Reuse the existing products request for a read-only Dashboard preview.
+      // Operational pages keep their original complete-snapshot contract.
+      const productsRequest = api.get('/products').then((response) => {
+        if (isCurrent() && !initialDataReadyRef.current && Array.isArray(response.data)) {
+          setDashboardPreview(response.data);
+        }
+        return response;
+      });
       const [p, suppliersRes, sj, loads, po, t, stacks, treatments, consignmentStockRes, consignmentLayoutsRes, consignmentHistoryRes, consignmentOpnamesRes, monitoringStockRes, consignmentDashboardRes, supplierReturnsRes, settingsRes, usersRes] = await Promise.all([
-        api.get('/products'),
+        productsRequest,
         api.get('/suppliers'),
         api.get('/surat-jalan'),
         api.get('/outbound-loads'),
@@ -101,11 +121,12 @@ export const DataProvider = ({ children }) => {
         api.get('/settings'),
         hasPermission(user?.role, 'users') ? api.get('/users') : Promise.resolve({ data: [] }),
       ]);
-      setState({
+      if (!isCurrent()) return;
+      setState((prev) => ({
         products: p.data,
         suppliers: suppliersRes.data,
-        suratJalan: sj.data,
-        outboundLoads: loads.data,
+        suratJalan: snapshotVersion === outboundSnapshotVersion.current ? sj.data : prev.suratJalan,
+        outboundLoads: snapshotVersion === outboundSnapshotVersion.current ? loads.data : prev.outboundLoads,
         purchaseOrders: po.data,
         users: usersRes.data,
         transactions: t.data,
@@ -119,8 +140,12 @@ export const DataProvider = ({ children }) => {
         consignmentDashboard: consignmentDashboardRes.data,
         supplierReturns: supplierReturnsRes.data,
         settings: { ...DEFAULT_SETTINGS, ...settingsRes.data },
-      });
+      }));
+      initialDataReadyRef.current = true;
+      setInitialDataReady(true);
+      setDashboardPreview(null);
     } catch (e) {
+      if (isCurrent()) setInitialDataError(true);
       console.error('fetchAll failed', e);
     }
   }, [user?.role]);
@@ -274,7 +299,7 @@ export const DataProvider = ({ children }) => {
   useEffect(() => {
     if (!user || !hasPermission(user?.role, 'consignmentView')) return undefined;
 
-    const CONSIGNMENT_AUTO_SYNC_INTERVAL = 15000;
+    const CONSIGNMENT_AUTO_SYNC_INTERVAL = roleDestination(user?.role) ? 15000 : 30000;
     let timerId = null;
 
     const syncIfVisible = () => {
@@ -333,6 +358,12 @@ export const DataProvider = ({ children }) => {
   const logout = () => {
     api.post('/auth/logout').catch(() => {});
     setToken(null);
+    fetchAllVersion.current += 1;
+    outboundSnapshotVersion.current += 1;
+    initialDataReadyRef.current = false;
+    setInitialDataReady(false);
+    setInitialDataError(false);
+    setDashboardPreview(null);
     setUser(null);
     setState(EMPTY);
   };
@@ -458,7 +489,7 @@ export const DataProvider = ({ children }) => {
       canManageSettings: hasPermission(user?.role, 'settings'),
       theme, setTheme,
       consignmentLastSync, consignmentSyncing,
-      login, logout, ...state, fetchAll,
+      login, logout, ...state, fetchAll, dashboardPreview, initialDataReady, initialDataError, refreshInventoryFlow,
       addProduct, updateProduct, deleteProduct, addTransaction, addReceipt, recordStockDamage, createSupplierReturn, receiveSupplierReplacement,
       createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,
       addSupplier, addPO, addUser, updateUser, deleteUser, changeUserPassword, updateSettings, resetData, importCsv,

@@ -54,7 +54,7 @@ def test_supplier_return_lock_keys_cover_claim_and_product():
 
 def test_return_lot_reconciliation_routes_are_registered():
     assert _first_endpoint("/api/return-lot-reconciliations/pending", "GET").__name__ == "list_pending_return_lot_reconciliations"
-    assert _first_endpoint("/api/return-lot-reconciliations/{movement_id}", "POST").__name__ == "reconcile_return_lot"
+    assert _first_endpoint("/api/return-lot-reconciliations/{movement_id:path}", "POST").__name__ == "reconcile_return_lot"
 
 
 def test_integrity_route_includes_all_wrappers():

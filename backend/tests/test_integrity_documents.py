@@ -28,12 +28,15 @@ def test_document_integrity_wrapper_is_authoritative_route():
 
 
 def test_document_integrity_accepts_consistent_completed_load():
+    item = {"productId": "P1", "stackCode": "18/A01", "qty": 10}
+    bon = "BM-20260901-001"
+    sj_no = "SJ/09100-09200/202609/0001"
     loads = [{
-        "id": "L1", "status": "Selesai", "bon_no": "BM/2026/09/001", "antrian": "18-001",
-        "surat_jalan_id": "SJ1", "items": [{"productId": "P1", "stackCode": "18/A01", "qty": 10}],
+        "id": "L1", "status": "Selesai", "bon_no": bon, "antrian": "18-001",
+        "operational_date": "2026-09-01", "surat_jalan_id": "SJ1", "surat_jalan_no": sj_no, "items": [dict(item)],
     }]
-    sj = [{"id": "SJ1", "load_id": "L1", "no": "SJ-202609-001", "bon_no": "BM/2026/09/001", "antrian": "18-001"}]
-    tx = [{"id": "T1", "load_id": "L1", "type": "KELUAR", "product_id": "P1", "stackCode": "18/A01", "change": -10, "bon_no": "BM/2026/09/001"}]
+    sj = [{"id": "SJ1", "load_id": "L1", "no": sj_no, "bon_no": bon, "antrian": "18-001", "items": [dict(item)]}]
+    tx = [{"id": "T1", "load_id": "L1", "type": "KELUAR", "product_id": "P1", "stackCode": "18/A01", "change": -10, "bon_no": bon}]
     assert analyze_outbound_document_integrity(loads, sj, tx) == []
 
 

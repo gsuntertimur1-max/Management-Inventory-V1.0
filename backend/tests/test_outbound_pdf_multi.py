@@ -26,7 +26,7 @@ def test_multi_document_pdf_routes_precede_legacy_routes():
     assert _first_endpoint("/api/export/surat-jalan/{sj_id}.pdf", "GET").__module__ == "backend.outbound_pdf_multi"
 
 
-def test_group_items_keeps_document_and_stack_boundaries():
+def test_bon_groups_same_product_but_retains_all_document_and_stack_labels():
     load = {
         "ref": "SO/1",
         "items": [
@@ -36,13 +36,16 @@ def test_group_items_keeps_document_and_stack_boundaries():
         ],
     }
     grouped = _group_items(load)
-    assert list(grouped.keys()) == ["SO/1", "SO/2"]
-    first = list(grouped["SO/1"].values())[0]
-    assert first["qty"] == 15
-    assert first["berat"] == 75
-    assert first["stack"] == "18/A01"
-    second = list(grouped["SO/2"].values())[0]
-    assert second["stack"] == "19/B02"
+    assert list(grouped.keys()) == ["p1|KOM"]
+    row = grouped["p1|KOM"]
+    assert row["qty"] == 22
+    assert row["berat"] == 110
+    assert row["documents"] == ["SO/1", "SO/2"]
+    assert row["stacks"] == ["18/A01", "19/B02"]
+    assert row["documentLabel"] == "SO/1, SO/2"
+    assert row["stackLabel"] == "18/A01, 19/B02"
+    load["items"].append({"productId": "p1", "channel": "PSO", "qty": 3, "berat": 15})
+    assert list(_group_items(load).keys()) == ["p1|KOM", "p1|PSO"]
 
 
 def test_loading_route_preserves_physical_stack_order_without_duplicates():
