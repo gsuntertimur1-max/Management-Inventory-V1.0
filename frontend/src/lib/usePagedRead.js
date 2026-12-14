@@ -4,7 +4,8 @@ import api from './api';
 // Page state remains local: a paginated result never replaces global totals or
 // the complete source list used by other operations. Ignore superseded requests.
 export const usePagedRead = (url, params, { refreshKey = 0, paused = false, pollMs = 0 } = {}) => {
-  const key = JSON.stringify(params);
+  const paramsKey = JSON.stringify(params);
+  const key = JSON.stringify([paramsKey, refreshKey]);
   const [result, setResult] = useState({ key: null, status: 'loading', items: [], total: 0, suratJalan: [] });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -17,7 +18,7 @@ export const usePagedRead = (url, params, { refreshKey = 0, paused = false, poll
       controller = request;
       setResult(previous => previous.key === key && previous.status === 'ready' ? previous : { key, status: 'loading', items: [], total: 0, suratJalan: [] });
       try {
-        const { data } = await api.get(url, { params: JSON.parse(key), signal: request.signal });
+        const { data } = await api.get(url, { params: JSON.parse(paramsKey), signal: request.signal });
         if (!disposed && !request.signal.aborted) {
           if (!Array.isArray(data?.items) || !Number.isFinite(data?.total)) throw new Error('Invalid page response');
           setResult({ key, status: 'ready', items: data.items, total: data.total, suratJalan: data.suratJalan || [] });
@@ -41,7 +42,7 @@ export const usePagedRead = (url, params, { refreshKey = 0, paused = false, poll
       window.removeEventListener('online', poll);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [url, key, attempt, refreshKey, paused, pollMs]);
+  }, [url, key, paramsKey, attempt, paused, pollMs]);
   const current = result.key === key ? result : { status: 'loading', items: [], total: 0, suratJalan: [] };
   return { ...current, reload: () => setAttempt(value => value + 1) };
 };

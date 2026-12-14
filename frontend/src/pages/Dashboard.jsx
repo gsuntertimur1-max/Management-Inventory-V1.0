@@ -79,7 +79,7 @@ const Dashboard = () => {
   const [bazarCardOpen, setBazarCardOpen] = useState(false);
   const [ecomCardOpen, setEcomCardOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
-  const documentDetail = useDeferredRows('/outbound-loads', pendingDocsOpen);
+  const documentDetail = useDeferredRows('/outbound-loads/pending-document-sources', pendingDocsOpen);
   const activityDetail = useDeferredRows('/transactions/page?page=1&pageSize=8', activityOpen);
   const outboundLoads = documentDetail.rows;
   const transactions = activityDetail.rows;

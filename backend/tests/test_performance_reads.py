@@ -10,7 +10,7 @@ os.environ.setdefault("DB_NAME", "management_inventory_test")
 os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret")
 
 from backend.performance_reads import (load_filter, transaction_filter, require_main, require_cost,
-    clean_load, clean_tx, search_filter, page_rows)
+    clean_load, clean_tx, search_filter, page_rows, SOURCE_FIELDS)
 from app import app
 
 def test_read_routes_registered():
@@ -42,3 +42,38 @@ def test_kom_keeps_legacy_channel_fallback():
     assert transaction_filter("SEMUA", "SEMUA", "KOM", "") == {"$or": [
         {"channel": "KOM"}, {"$and": [{"channel": {"$in": [None, ""]}}, {"type": {"$ne": "KOREKSI"}}]}
     ]}
+
+
+def test_settlement_projection_preserves_item_document_and_quantity():
+    assert {"items.documentNo", "items.productId", "items.qty", "document_links",
+            "documents", "ref", "document_parties", "so_document_parties"}.issubset(SOURCE_FIELDS)
+
+
+def test_page_query_only_fetches_requested_window():
+    import asyncio
+    class Cursor:
+        def __init__(self):
+            self.offset = None
+            self.limit_value = None
+        def sort(self, spec):
+            assert spec == [("created_at", -1), ("_id", -1)]
+            return self
+        def skip(self, count):
+            self.offset = count
+            return self
+        def limit(self, count):
+            self.limit_value = count
+            return self
+        async def to_list(self, count):
+            assert self.offset == 20
+            assert self.limit_value == count == 10
+            return [{"id": "L21"}]
+    class Collection:
+        def find(self, query, projection):
+            assert query == {"status": "Selesai"}
+            assert projection == {"_id": 0}
+            return Cursor()
+        async def count_documents(self, query):
+            assert query == {"status": "Selesai"}
+            return 713
+    assert asyncio.run(page_rows(Collection(), {"status": "Selesai"}, "created_at", 3, 10)) == ([{"id": "L21"}], 713)

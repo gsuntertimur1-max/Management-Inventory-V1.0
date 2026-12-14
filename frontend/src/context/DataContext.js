@@ -3,6 +3,7 @@ import api, { setToken, apiError } from '../lib/api';
 import { hasPermission, roleDestination, roleLabel } from '../lib/permissions';
 import { DEFAULT_CATEGORIES } from '../mock';
 import { mergeCompletedOutbound, hasCompleteOutboundSnapshot } from '../lib/outboundCompletion';
+import { toast } from 'sonner';
 import { pageDataPlan, shouldPollConsignment, isStockEntryPage } from '../lib/pageDataPlan';
 
 const DataContext = createContext(null);
@@ -102,7 +103,7 @@ export const DataProvider = ({ children }) => {
     }
   }, [user?.role]);
 
-  // Existing explicit full refreshes are preserved until those flows are audited.
+  // Refresh only the currently visible route.
   const fetchAll = useCallback(() => loadData(activeRouteRef.current), [loadData]);
   const loadRouteData = useCallback((path, signal) => {
     activeRouteRef.current = path;
@@ -134,8 +135,12 @@ export const DataProvider = ({ children }) => {
     if (isStockEntryPage(activeRouteRef.current)) {
       const session = sessionVersion.current;
       const version = fetchAllVersion.current;
-      const entries = await Promise.all([['products','/products'],['purchaseOrders','/purchase-orders-v2'],['stackAllocations','/stack-allocations'],['supplierReturns','/supplier-returns']].map(async ([key, url]) => [key, (await api.get(url)).data]));
-      setState(prev => session === sessionVersion.current && version === fetchAllVersion.current ? { ...prev, ...Object.fromEntries(entries) } : prev);
+      const results = await Promise.allSettled([['products','/products'],['purchaseOrders','/purchase-orders-v2'],['stackAllocations','/stack-allocations'],['supplierReturns','/supplier-returns']].map(async ([key, url]) => [key, (await api.get(url)).data]));
+      if (session === sessionVersion.current && version === fetchAllVersion.current) {
+        const entries = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+        setState(prev => session === sessionVersion.current && version === fetchAllVersion.current ? { ...prev, ...Object.fromEntries(entries) } : prev);
+        if (results.some(result => result.status === 'rejected')) toast.warning('Transaksi tersimpan. Sebagian data tampilan belum tersinkron; buka ulang menu sebelum transaksi berikutnya.');
+      }
       return;
     }
     const [productsRes, transactionsRes, poRes, stacksRes, monitoringRes, supplierReturnsRes] = await Promise.all([
@@ -168,6 +173,7 @@ export const DataProvider = ({ children }) => {
       } catch (error) {
         // The mutation is already committed; page refresh has its own retry state.
         console.warn('post-commit stack refresh failed', error);
+        if (session === sessionVersion.current && version === fetchAllVersion.current) toast.warning('Transaksi tersimpan. Data tumpukan belum tersinkron; buka ulang menu.');
       }
       return;
     }
@@ -419,6 +425,7 @@ export const DataProvider = ({ children }) => {
   const completeOutboundLoad = async (id, payload = {}, { deferRefresh = false } = {}) => {
     const { data } = await api.post(`/outbound-loads/${id}/complete`, payload);
     outboundSnapshotVersion.current += 1;
+    setOutboundRevision(n => n + 1);
     setState((prev) => mergeCompletedOutbound(prev, data));
     // Existing callers retain their refresh contract; the print flow explicitly
     // opts out so it can use the authoritative Surat Jalan returned by the POST.

@@ -16,7 +16,7 @@ LOAD_COST_FIELDS = {"loading_cost", "loading_fee_payments", "loading_fee_payment
 TX_COST_FIELDS = {"unloading_cost", "loading_cost", "loading_fee", "cost", "unit_cost", "total_cost"}
 SOURCE_FIELDS = ["id", "status", "document_type", "documents", "ref", "party", "bon_no",
                  "document_parties", "so_document_parties", "consignment_destination", "consignment_zone",
-                 "items.productId", "items.name", "items.unit", "items.qty", "items.channel", "document_links"]
+                 "items.productId", "items.name", "items.sku", "items.unit", "items.qty", "items.channel", "items.documentNo", "document_links"]
 
 def require_main(user):
     if not has_role_permission(user.get("role"), "mainInventory"):
@@ -105,6 +105,14 @@ async def consignment_summary_sources(user: dict = Depends(get_current_user)):
     return await db.outbound_loads.find({"status": "Selesai", "document_type": {"$in": ["MEMO", "ND"]},
         "consignment_destination": {"$nin": ["", None]}}, fields(SOURCE_FIELDS)).to_list(None)
 
+@router.get("/outbound-loads/pending-document-sources")
+async def pending_document_sources(user: dict = Depends(get_current_user)):
+    require_main(user)
+    return await db.outbound_loads.find(
+        {"status": "Selesai", "document_type": {"$in": ["CT", "MEMO", "ND"]}},
+        fields(SOURCE_FIELDS + ["document_status", "request_document", "created_at", "completed_at", "unit_loading"])
+    ).sort("created_at", -1).to_list(None)
+
 @router.get("/outbound-loads/consignment-origins")
 async def consignment_origins(destination: str = Query(..., max_length=40), user: dict = Depends(get_current_user)):
     require_main(user)
@@ -162,7 +170,7 @@ async def unloading_cost_rows(user: dict = Depends(get_current_user)):
         "unloading_group", "unloading_cost_basis_unit", "unloading_cost_basis_qty", "unloading_work",
         "change", "unit", "product", "sku", "po_no", "ref", "operation_id", "weighing_form"])
     # Retain all eligible days, never compute payment totals from a visible page.
-    return await db.transactions.find({"type": "MASUK", "unloading_cost.total": {"$gt": 0}},
+    return await db.transactions.find({"type": "MASUK", "unloading_cost": {"$exists": True}},
         projection).sort("time", -1).to_list(None)
 
 @router.get("/outbound-loads/loading-cost-rows")
@@ -172,5 +180,5 @@ async def loading_cost_rows(user: dict = Depends(get_current_user)):
         "surat_jalan_no", "ref", "pengambil", "party", "loading_fee_payment_status", "loading_fee_payment_total",
         "loading_fee_payments", "items.crewGroup", "items.loadingFee", "items.documentNo", "items.name", "items.sku",
         "items.qty", "items.unit", "items.stackCode", "items.location", "items.loadingWork"])
-    return await db.outbound_loads.find({"status": "Selesai", "items.loadingFee.total": {"$gt": 0}},
+    return await db.outbound_loads.find({"status": "Selesai", "items.loadingFee": {"$exists": True}},
         projection).sort("created_at", -1).to_list(None)

@@ -127,9 +127,26 @@ const Riwayat = () => {
     } catch (error) { if (!signal?.aborted) setSummary(null); }
   }, []);
   useEffect(() => {
-    const controller = new AbortController();
-    loadSummary(controller.signal);
-    return () => controller.abort();
+    let controller = null;
+    let disposed = false;
+    const refresh = async () => {
+      if (disposed || controller || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const request = new AbortController();
+      controller = request;
+      try { await loadSummary(request.signal); }
+      finally { if (controller === request) controller = null; }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      disposed = true;
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('online', refresh);
+    };
   }, [loadSummary]);
   useEffect(() => { setPage(1); }, [q, type, kondisi, channel]);
   useEffect(() => {
