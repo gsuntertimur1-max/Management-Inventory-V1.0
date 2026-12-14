@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import date
 
@@ -95,19 +96,29 @@ def _latest_value(values: list[str]) -> str:
     return max(present) if present else ""
 
 
+# Explicit read projections retain every field used by the existing monitoring
+# calculations. Keep cancellation events and item-level document refs intact.
+MONITOR_LOAD_PROJECTION = {
+    "_id": 0, "id": 1, "document_type": 1, "ref": 1, "documents": 1, "status": 1,
+    "party": 1, "document_parties": 1, "bon_no": 1, "antrian": 1, "operational_date": 1,
+    "created_at": 1, "started_at": 1, "completed_at": 1, "polisi": 1, "pengambil": 1,
+    "items.documentNo": 1, "items.productId": 1, "items.sku": 1, "items.name": 1,
+    "items.unit": 1, "items.channel": 1, "items.qty": 1, "cancellation_history": 1,
+}
+MONITOR_MASTER_PROJECTION = {
+    "_id": 0, "id": 1, "documentType": 1, "documentNo": 1, "party": 1, "items": 1,
+    "createdAt": 1, "updatedAt": 1, "quantityCorrectionHistory": 1, "lastQuantityCorrection": 1,
+}
+
 async def build_so_monitoring() -> dict:
-    masters = await db.outbound_documents.find(
-        {"documentType": "SO"},
-        {"_id": 0},
-    ).to_list(20000)
-    loads = await db.outbound_loads.find(
-        {"document_type": "SO"},
-        {"_id": 0},
-    ).to_list(30000)
+    masters, loads = await asyncio.gather(
+        db.outbound_documents.find({"documentType": "SO"}, MONITOR_MASTER_PROJECTION).to_list(20000),
+        db.outbound_loads.find({"document_type": "SO"}, MONITOR_LOAD_PROJECTION).to_list(30000),
+    )
     load_ids = [str(load.get("id") or "") for load in loads if str(load.get("id") or "")]
     surat_jalan = await db.surat_jalan.find(
         {"load_id": {"$in": load_ids}},
-        {"_id": 0},
+        {"_id": 0, "id": 1, "load_id": 1, "no": 1, "time": 1},
     ).to_list(30000) if load_ids else []
 
     masters_by_no = {_doc_key(row.get("documentNo")): row for row in masters if _doc_key(row.get("documentNo"))}
@@ -116,15 +127,18 @@ async def build_so_monitoring() -> dict:
         sj_by_load[str(sj.get("load_id") or "")].append(sj)
 
     document_numbers = set(masters_by_no)
+    loads_by_ref = defaultdict(list)
     for load in loads:
-        document_numbers.update(_load_so_refs(load))
+        for ref in _load_so_refs(load):
+            document_numbers.add(ref)
+            loads_by_ref[ref].append(load)
 
     today_text = operational_now().strftime("%Y-%m-%d")
     records: list[dict] = []
 
     for so_no in sorted(document_numbers):
         master = masters_by_no.get(so_no)
-        related_loads = [load for load in loads if so_no in _load_so_refs(load)]
+        related_loads = loads_by_ref.get(so_no, [])
         usage: dict[str, dict] = defaultdict(lambda: {"completedQty": 0.0, "reservedQty": 0.0, "cancelledQty": 0.0, "identity": {}})
         history_rows: list[dict] = []
         issues: list[dict] = []
@@ -427,14 +441,10 @@ async def build_source_document_outstanding() -> dict:
     ditampilkan. Dokumen legacy yang sudah selesai dan tidak memiliki master tidak
     ditebak kuantum aslinya.
     """
-    masters = await db.outbound_documents.find(
-        {"documentType": {"$in": sorted(SOURCE_DOCUMENT_TYPES)}},
-        {"_id": 0},
-    ).to_list(20000)
-    loads = await db.outbound_loads.find(
-        {"document_type": {"$in": sorted(SOURCE_DOCUMENT_TYPES)}},
-        {"_id": 0},
-    ).to_list(30000)
+    masters, loads = await asyncio.gather(
+        db.outbound_documents.find({"documentType": {"$in": sorted(SOURCE_DOCUMENT_TYPES)}}, MONITOR_MASTER_PROJECTION).to_list(20000),
+        db.outbound_loads.find({"document_type": {"$in": sorted(SOURCE_DOCUMENT_TYPES)}}, MONITOR_LOAD_PROJECTION).to_list(30000),
+    )
 
     masters_by_key = {
         (str(row.get("documentType") or "").upper(), _doc_key(row.get("documentNo"))): row
@@ -443,11 +453,13 @@ async def build_source_document_outstanding() -> dict:
     }
 
     document_keys = set(masters_by_key)
+    loads_by_key = defaultdict(list)
     for load in loads:
         doc_type = str(load.get("document_type") or "").upper()
         if doc_type not in SOURCE_DOCUMENT_TYPES:
             continue
         for document_no in _load_document_refs(load, doc_type):
+            loads_by_key[(doc_type, document_no)].append(load)
             # Saldo awal Bazar/Ecom adalah snapshot legacy, bukan dokumen operasional
             # yang perlu dimonitor outstanding.
             if document_no.startswith("SALDO-AWAL/"):
@@ -457,11 +469,7 @@ async def build_source_document_outstanding() -> dict:
     records: list[dict] = []
     for document_type, document_no in sorted(document_keys):
         master = masters_by_key.get((document_type, document_no))
-        related_loads = [
-            load for load in loads
-            if str(load.get("document_type") or "").upper() == document_type
-            and document_no in _load_document_refs(load, document_type)
-        ]
+        related_loads = loads_by_key.get((document_type, document_no), [])
         usage: dict[str, dict] = defaultdict(
             lambda: {"completedQty": 0.0, "reservedQty": 0.0, "cancelledQty": 0.0, "identity": {}}
         )
@@ -641,8 +649,7 @@ def fulfillment_integrity_issues(monitoring: dict) -> list[dict]:
 
 @router.get("/so-monitoring")
 async def so_monitoring(user: dict = Depends(require_cost_view)):
-    monitoring = await build_so_monitoring()
-    sources = await build_source_document_outstanding()
+    monitoring, sources = await asyncio.gather(build_so_monitoring(), build_source_document_outstanding())
     return {
         **monitoring,
         "sourceOutstandingSummary": sources["summary"],

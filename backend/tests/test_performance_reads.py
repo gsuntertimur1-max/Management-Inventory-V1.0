@@ -77,3 +77,11 @@ def test_page_query_only_fetches_requested_window():
             assert query == {"status": "Selesai"}
             return 713
     assert asyncio.run(page_rows(Collection(), {"status": "Selesai"}, "created_at", 3, 10)) == ([{"id": "L21"}], 713)
+
+
+def test_monitoring_projection_retains_quantity_and_cancelled_sources():
+    from backend.so_monitoring import MONITOR_LOAD_PROJECTION, MONITOR_MASTER_PROJECTION, _load_so_refs
+    assert {"items.documentNo", "items.productId", "items.qty", "documents", "cancellation_history"}.issubset(MONITOR_LOAD_PROJECTION)
+    assert {"documentNo", "items", "quantityCorrectionHistory"}.issubset(MONITOR_MASTER_PROJECTION)
+    assert _load_so_refs({"document_type": "SO", "ref": "SO/1", "items": [{"documentNo": "SO/2"}],
+        "cancellation_history": [{"documents": ["SO/3"]}]}) == {"SO/1", "SO/2", "SO/3"}

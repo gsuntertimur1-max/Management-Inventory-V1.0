@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -357,31 +358,29 @@ async def dashboard_operations(user: dict = Depends(get_current_user)):
             "consignmentOpnamesPending": active_opnames + damaged_opnames,
         }
 
-    so = await build_so_monitoring()
-    loads = await db.outbound_loads.find(
-        {"status": {"$in": ["Menunggu", "Sedang Dimuat"]}},
-        {"_id": 0, "id": 1, "status": 1, "bon_no": 1, "antrian": 1, "documents": 1, "items": 1},
-    ).to_list(5000)
-    loading_unpaid = None
-    if has_role_permission(user.get("role"), "costView"):
-        loading_unpaid = await db.outbound_loads.count_documents({
-            "status": "Selesai",
-            "loading_cost.chargeable": {"$gt": 0},
+    can_view_cost = has_role_permission(user.get("role"), "costView")
+    (so, loads, loading_unpaid, main_opnames, cons_opnames, damaged_opnames,
+     arrangement_pending, integrity_open, pending_doc_loads) = await asyncio.gather(
+        build_so_monitoring(),
+        db.outbound_loads.find(
+            {"status": {"$in": ["Menunggu", "Sedang Dimuat"]}},
+            {"_id": 0, "items": 1},
+        ).to_list(5000),
+        db.outbound_loads.count_documents({
+            "status": "Selesai", "loading_cost.chargeable": {"$gt": 0},
             "loading_fee_payment_status": {"$in": ["BELUM_DIBAYAR", "SEBAGIAN", "", None]},
-        })
-    main_opnames = await db.stock_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}})
-    cons_opnames = await db.consignment_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}})
-    damaged_opnames = await db.consignment_damaged_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}})
-    arrangement_pending = await db.stack_allocations.count_documents({
-        "primaryQty": {"$gt": 0},
-        "arrangementAdjusted": True,
-    })
-    integrity_open = await db.operational_postcommit_issues.count_documents({"status": "OPEN"})
+        }) if can_view_cost else asyncio.sleep(0, result=None),
+        db.stock_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}}),
+        db.consignment_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}}),
+        db.consignment_damaged_opnames.count_documents({"status": {"$in": ["DRAFT", "SUBMITTED"]}}),
+        db.stack_allocations.count_documents({"primaryQty": {"$gt": 0}, "arrangementAdjusted": True}),
+        db.operational_postcommit_issues.count_documents({"status": "OPEN"}),
+        db.outbound_loads.find(
+            {"status": "Selesai", "document_type": {"$in": ["CT", "MEMO", "ND"]}},
+            {"_id": 0, "document_status": 1, "document_links": 1},
+        ).to_list(10000),
+    )
 
-    pending_doc_loads = await db.outbound_loads.find(
-        {"status": "Selesai", "document_type": {"$in": ["CT", "MEMO", "ND"]}},
-        {"_id": 0, "id": 1, "document_type": 1, "ref": 1, "document_status": 1, "document_links": 1, "items": 1},
-    ).to_list(10000)
     pending_documents = 0
     for load in pending_doc_loads:
         if not load.get("document_links"):

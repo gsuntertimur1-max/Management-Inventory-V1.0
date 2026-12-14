@@ -19,18 +19,26 @@ const OperationalOutstandingPanel = () => {
   const { user } = useData();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
-  const load = async () => {
+  const load = async (signal) => {
     setLoading(true);
+    setError(false);
     try {
-      const { data: result } = await api.get('/dashboard-operations');
-      setData(result || {});
+      const { data: result } = await api.get('/dashboard-operations', { signal });
+      if (!signal?.aborted) setData(result || {});
+    } catch (err) {
+      if (!signal?.aborted) setError(true);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, []);
 
   if (!data || data.scope !== 'MAIN') {
     if (data?.scope && data.scope !== 'MAIN') {
@@ -41,7 +49,9 @@ const OperationalOutstandingPanel = () => {
         </div>
       </section>;
     }
-    return null;
+    return <section className="card-surface p-4 text-sm text-[#8b93a1]" role="status">
+      {loading ? 'Memuat ringkasan operasional…' : error ? <button className="underline text-[#93c5fd]" onClick={() => load()}>Ringkasan belum tersedia. Coba lagi.</button> : 'Ringkasan operasional belum tersedia.'}
+    </section>;
   }
 
   const cards = [
@@ -57,7 +67,7 @@ const OperationalOutstandingPanel = () => {
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="label-mono">Outstanding Operasional</div>
-      <button type="button" onClick={load} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243044] px-3 py-2 text-xs text-[#93c5fd] disabled:opacity-50">
+      <button type="button" onClick={() => load()} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243044] px-3 py-2 text-xs text-[#93c5fd] disabled:opacity-50">
         <RefreshCcw size={13} className={loading ? 'animate-spin' : ''}/> Refresh
       </button>
     </div>
