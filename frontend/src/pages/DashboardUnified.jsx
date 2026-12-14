@@ -40,7 +40,7 @@ const DashboardUnified = () => {
   const SyncStatus = () => <div className="flex flex-wrap items-center gap-2">
     <button
       type="button"
-      onClick={() => refreshConsignmentFlow().catch(() => {})}
+      onClick={() => refreshConsignmentFlow({ includeMain: !scopedDestination }).catch(() => {})}
       disabled={consignmentSyncing}
       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#243044] text-[#93c5fd] disabled:opacity-50"
     >

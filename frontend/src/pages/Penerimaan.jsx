@@ -80,29 +80,69 @@ const Penerimaan = () => {
   const [cancelModal, setCancelModal] = useState(null);
   const [historyPage, setHistoryPage] = useState(1);
   const completionModalRef = useRef(null);
+  const loadReadVersion = useRef(0);
+  const activeReadVersion = useRef(0);
   const historyPageSize = 10;
 
   const loadAll = useCallback(async () => {
+    const version = ++loadReadVersion.current;
+    const activeVersion = ++activeReadVersion.current;
     try {
       const [activeResponse, historyResponse, claimsResponse] = await Promise.all([
         api.get('/inbound-loads?view=active'),
         api.get(`/inbound-loads?view=history&page=${historyPage}&pageSize=${historyPageSize}`),
         api.get('/inbound-shortage-claim-groups'),
       ]);
+      if (version !== loadReadVersion.current) return;
       const historyPayload = historyResponse.data || {};
-      setActive(Array.isArray(activeResponse.data) ? activeResponse.data : []);
+      if (activeVersion === activeReadVersion.current) setActive(Array.isArray(activeResponse.data) ? activeResponse.data : []);
       setHistory(Array.isArray(historyPayload.items) ? historyPayload.items : []);
       setHistoryTotal(Number(historyPayload.total || 0));
       setCompletedTotal(Number(historyPayload.completed || 0));
       setShortageClaims(Array.isArray(claimsResponse.data) ? claimsResponse.data : []);
     } catch (error) {
-      toast.error(apiError(error));
+      if (version === loadReadVersion.current) toast.error(apiError(error));
     } finally {
-      setLoading(false);
+      if (version === loadReadVersion.current) setLoading(false);
     }
   }, [historyPage]);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => {
+    loadAll();
+    return () => { loadReadVersion.current += 1; activeReadVersion.current += 1; };
+  }, [loadAll]);
+
+  // Other workstations only need the active vehicle snapshot. History and
+  // claim groups stay on explicit refresh or page change.
+  useEffect(() => {
+    if (loading || busy) return undefined;
+    let controller = null;
+    let disposed = false;
+    const poll = async () => {
+      if (disposed || controller || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const request = new AbortController();
+      controller = request;
+      const version = ++activeReadVersion.current;
+      try {
+        const { data } = await api.get('/inbound-loads?view=active', { signal: request.signal });
+        if (!disposed && !request.signal.aborted && version === activeReadVersion.current && Array.isArray(data)) setActive(data);
+      } catch (error) {
+        if (!request.signal.aborted && process.env.NODE_ENV !== 'production') console.debug('inbound auto-sync skipped', error);
+      } finally {
+        if (controller === request) controller = null;
+      }
+    };
+    const timer = window.setInterval(poll, 30000);
+    document.addEventListener('visibilitychange', poll);
+    window.addEventListener('online', poll);
+    return () => {
+      disposed = true;
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+      window.removeEventListener('online', poll);
+    };
+  }, [loading, busy]);
 
   const canBackdateStart = ['Administrator', 'Superadmin', 'Supervisor', 'Admin', 'Admin Operasional'].includes(String(user?.role || ''));
   const isSuperadmin = String(user?.role || '').trim().toLowerCase() === 'superadmin';

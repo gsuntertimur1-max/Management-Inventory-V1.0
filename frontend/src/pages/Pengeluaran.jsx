@@ -91,7 +91,7 @@ const DocumentBalance = ({ documentNo }) => {
 };
 
 const Pengeluaran = () => {
-  const { user, outboundLoads, suratJalan, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow } = useData();
+  const { user, outboundLoads, suratJalan, settings, stackAllocations, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundAfterCompletion } = useData();
   const STACKS = stackCodes(settings?.warehouses);
   const navigate = useNavigate();
   const [filter, setFilter] = useState('Semua Status');
@@ -750,6 +750,7 @@ const Pengeluaran = () => {
         commit: () => completeOutboundLoad(load.id, payload, { deferRefresh: true }),
         onSaved: (result) => {
           setLoadingCompletionModal(null);
+          if (Array.isArray(result?.postCommitWarnings)) result.postCommitWarnings.forEach((warning) => toast.warning(warning));
           if (result?.suratJalan?.id) {
             toast.success(`Pemuatan selesai · Surat Jalan ${result.suratJalan.no || ''} diterbitkan`);
           } else {
@@ -758,7 +759,7 @@ const Pengeluaran = () => {
         },
         print: (sj) => printApiFile(`/export/surat-jalan/${sj.id}.pdf`),
         onPrintError: () => toast.warning('Pemuatan sudah tersimpan. Gagal mengambil PDF Surat Jalan; gunakan tombol Cetak Surat Jalan.'),
-        refresh: refreshOutboundFlow,
+        refresh: refreshOutboundAfterCompletion,
         onRefreshError: () => toast.warning('Pemuatan sudah tersimpan. Sinkronisasi data belum berhasil; muat ulang sebelum menggunakan saldo atau riwayat.'),
       });
     } catch (e) {

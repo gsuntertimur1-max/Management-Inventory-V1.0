@@ -13,6 +13,8 @@ export const mergeCompletedOutbound = (state, result) => ({
   suratJalan: upsert(state.suratJalan, result?.suratJalan),
 });
 
+export const hasCompleteOutboundSnapshot = (result) => Boolean(result?.load?.id && result.load.status === 'Selesai' && result?.suratJalan?.id && (!result.load.surat_jalan_id || result.load.surat_jalan_id === result.suratJalan.id) && !result.postCommitWarnings?.length);
+
 // Only the commit can fail the completion itself. PDF and refresh are distinct
 // post-commit actions. Keep the original full refresh after dispatching print.
 export const completeThenPrint = async ({ commit, onSaved, print, onPrintError, refresh, onRefreshError }) => {
@@ -26,7 +28,7 @@ export const completeThenPrint = async ({ commit, onSaved, print, onPrintError, 
     }
   }
   try {
-    await refresh();
+    await refresh(result);
   } catch (error) {
     onRefreshError(error);
   }

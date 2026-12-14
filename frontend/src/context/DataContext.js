@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import api, { setToken, apiError } from '../lib/api';
 import { hasPermission, roleDestination, roleLabel } from '../lib/permissions';
 import { DEFAULT_CATEGORIES } from '../mock';
-import { mergeCompletedOutbound } from '../lib/outboundCompletion';
+import { mergeCompletedOutbound, hasCompleteOutboundSnapshot } from '../lib/outboundCompletion';
 import { pageDataPlan, shouldPollConsignment } from '../lib/pageDataPlan';
 
 const DataContext = createContext(null);
@@ -113,8 +113,10 @@ export const DataProvider = ({ children }) => {
   }, [loadData]);
 
   const refreshInboundPage = useCallback(async () => {
+    const version = fetchAllVersion.current;
+    const session = sessionVersion.current;
     const { data } = await api.get('/products');
-    setState((prev) => ({ ...prev, products: data }));
+    setState((prev) => version === fetchAllVersion.current && session === sessionVersion.current ? ({ ...prev, products: data }) : prev);
   }, []);
 
   const refreshProducts = useCallback(async () => {
@@ -188,6 +190,17 @@ export const DataProvider = ({ children }) => {
     return loadsRes.data;
   }, []);
 
+  const refreshOutboundAfterCompletion = useCallback(async (result) => {
+    const version = fetchAllVersion.current;
+    const session = sessionVersion.current;
+    const refreshAllocation = async () => {
+      const { data } = await api.get('/stack-allocations');
+      setState((prev) => version === fetchAllVersion.current && session === sessionVersion.current ? ({ ...prev, stackAllocations: data }) : prev);
+    };
+    if (hasCompleteOutboundSnapshot(result)) await refreshAllocation();
+    else await Promise.all([refreshAllocation(), refreshOutboundSnapshot()]);
+  }, [refreshOutboundSnapshot]);
+
   const refreshPurchaseOrders = useCallback(async () => {
     const { data } = await api.get('/purchase-orders-v2');
     setState((prev) => ({ ...prev, purchaseOrders: data }));
@@ -208,16 +221,17 @@ export const DataProvider = ({ children }) => {
     setState((prev) => ({ ...prev, stackTreatments: data }));
   }, []);
 
-  const refreshConsignmentFlow = useCallback(async () => {
+  const refreshConsignmentFlow = useCallback(async ({ includeMain = false } = {}) => {
     if (consignmentSyncInFlight.current) return null;
     const version = sessionVersion.current;
     consignmentSyncInFlight.current = true;
     setConsignmentSyncing(true);
     try {
-      const [stockRes, monitoringRes, dashboardRes] = await Promise.all([
+      const [stockRes, monitoringRes, dashboardRes, mainRes] = await Promise.all([
         api.get('/consignment-stock'),
         api.get('/monitoring-stock'),
         api.get('/dashboard-consignment-position'),
+        includeMain ? api.get('/products') : Promise.resolve(null),
       ]);
       if (version !== sessionVersion.current) return null;
       setState((prev) => version === sessionVersion.current ? ({
@@ -225,6 +239,7 @@ export const DataProvider = ({ children }) => {
         consignmentStock: stockRes.data,
         monitoringStock: monitoringRes.data,
         consignmentDashboard: dashboardRes.data,
+        ...(mainRes ? { products: mainRes.data } : {}),
       }) : prev);
       setConsignmentLastSync(new Date());
       return stockRes.data;
@@ -273,7 +288,7 @@ export const DataProvider = ({ children }) => {
 
     const syncIfVisible = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine) return;
-      refreshConsignmentFlow().catch((error) => {
+      refreshConsignmentFlow({ includeMain: activeRoute === '/' && !roleDestination(user?.role) }).catch((error) => {
         if (process.env.NODE_ENV !== 'production') console.debug('consignment auto-sync skipped', error);
       });
     };
@@ -465,7 +480,7 @@ export const DataProvider = ({ children }) => {
       consignmentLastSync, consignmentSyncing,
       login, logout, ...state, fetchAll, loadRouteData, dashboardPreview, initialDataReady, initialDataError, refreshInventoryFlow, refreshInboundPage,
       addProduct, updateProduct, deleteProduct, addTransaction, addReceipt, recordStockDamage, createSupplierReturn, receiveSupplierReplacement,
-      createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,
+      createOutboundLoad, refreshOutboundLoads, refreshOutboundSnapshot, refreshOutboundFlow, refreshOutboundAfterCompletion, startOutboundLoad, completeOutboundLoad, createConsignmentReturn, createSalesReturn, settleOutboundDocument, settleOutboundDocuments, correctOutboundSettlement, updateSJStatus, cancelOutboundLoad, editOutboundLoad, recordLoadingFeePayment, changeOutboundVehiclePlate, correctOutboundStack, correctOutboundDocumentNumber, cancelPurchaseOrder,
       addSupplier, addPO, addUser, updateUser, deleteUser, changeUserPassword, updateSettings, resetData, importCsv,
       addStackAllocation, updateStackAllocation, deleteStackAllocation,
       addStackTreatment,

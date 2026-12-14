@@ -1,4 +1,4 @@
-import { mergeCompletedOutbound, completeThenPrint } from './outboundCompletion';
+import { mergeCompletedOutbound, completeThenPrint, hasCompleteOutboundSnapshot } from './outboundCompletion';
 
 const saved = { load: { id: 'L1', status: 'Selesai' }, suratJalan: { id: 'SJ1', no: 'SJ/1' } };
 const setup = () => {
@@ -66,4 +66,18 @@ test('missing SJ never prints an invented document', async () => {
   await completeThenPrint(callbacks);
   expect(callbacks.print).not.toHaveBeenCalled();
   expect(callbacks.refresh).toHaveBeenCalledTimes(1);
+});
+
+test('post-commit refresh receives the authoritative response', async () => {
+  const { callbacks } = setup();
+  await completeThenPrint(callbacks);
+  expect(callbacks.refresh).toHaveBeenCalledWith(saved);
+});
+
+test('only complete and consistent snapshots can skip the history reload', () => {
+  expect(hasCompleteOutboundSnapshot(saved)).toBe(true);
+  expect(hasCompleteOutboundSnapshot({ ...saved, suratJalan: null })).toBe(false);
+  expect(hasCompleteOutboundSnapshot({ ...saved, load: { ...saved.load, surat_jalan_id: 'other' } })).toBe(false);
+  expect(hasCompleteOutboundSnapshot({ ...saved, postCommitWarnings: ['repair'] })).toBe(false);
+  expect(hasCompleteOutboundSnapshot({ ...saved, load: { ...saved.load, status: 'Sedang Dimuat' } })).toBe(false);
 });
