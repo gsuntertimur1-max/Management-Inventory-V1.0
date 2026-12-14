@@ -106,3 +106,53 @@ def test_public_query_uses_signed_stack_not_caller_input(monkeypatch):
     assert body["stackCode"] == "19/A01" and body["items"][0]["primaryQty"] == 20
     assert "note" not in body["items"][0] and "cost" not in body["items"][0]
     assert "no-store" in response.headers["cache-control"]
+
+
+def test_qr_png_integer_modules_and_attachment(monkeypatch):
+    from PIL import Image
+    monkeypatch.setenv("STACK_VIEW_ENABLED", "true")
+    async def codes():
+        return {"19/A01"}
+    monkeypatch.setattr(view, "valid_stack_codes", codes)
+    response = asyncio.run(view.export_stack_qr(stackCode="19/A01", user={"role": "Administrator"}))
+    image = Image.open(BytesIO(response.body))
+    assert image.format == "PNG" and image.width == image.height
+    assert image.width % 12 == 0
+    assert image.getpixel((0, 0)) == (255, 255, 255)
+    assert image.getpixel((48, 48)) == (0, 0, 0)
+    assert image.info["dpi"][0] == pytest.approx(300, abs=1)
+    assert response.headers["content-disposition"] == 'attachment; filename="QR_19-A01.png"'
+    with pytest.raises(HTTPException):
+        asyncio.run(view.export_stack_qr(stackCode="19/A02", user={"role": "Administrator"}))
+    with pytest.raises(HTTPException):
+        asyncio.run(view.export_stack_qr(stackCode="19/A01", user={"role": "Operator"}))
+
+
+def test_qr_labels_include_empty_configured_stacks_and_scope(monkeypatch):
+    monkeypatch.setenv("STACK_VIEW_ENABLED", "true")
+    async def codes():
+        return {f"19/{zone}{i:02d}" for zone in "ABC" for i in range(1, 5)} | {"20/A01"} | {f"MP1/{zone}{i:02d}" for zone in "AB" for i in range(1, 9)}
+    monkeypatch.setattr(view, "valid_stack_codes", codes)
+    selected, label = asyncio.run(view.label_codes({"role": "Administrator"}, "19"))
+    assert len(selected) == 12 and selected[0] == "19/A01" and selected[-1] == "19/C04"
+    assert label == "GBB 19"
+    response = asyncio.run(view.export_qr_labels(group="MP1", user={"role": "Administrator"}))
+    assert response.body.startswith(b"%PDF")
+    assert b"/Count 2" in response.body
+    assert response.headers["content-disposition"] == 'attachment; filename="Stiker_QR_MP1.pdf"'
+    bazar, _ = asyncio.run(view.label_codes({"role": "Operator"}, "BAZAR"))
+    assert len(bazar) == 4 and all(code.endswith("-BAZAR") for code in bazar)
+    with pytest.raises(HTTPException):
+        asyncio.run(view.label_codes({"role": "Operator"}, "ECOM"))
+    with pytest.raises(HTTPException):
+        asyncio.run(view.label_codes({"role": "Operator"}, "19"))
+    with pytest.raises(HTTPException):
+        asyncio.run(view.label_codes({"role": "Administrator"}, "99"))
+    monkeypatch.setenv("STACK_VIEW_ENABLED", "false")
+    with pytest.raises(HTTPException):
+        asyncio.run(view.export_qr_labels(group="MP1", user={"role": "Administrator"}))
+
+
+def test_qr_download_routes_registered():
+    for path in ("/api/export/stack-qr.png", "/api/export/stack-qr-labels.pdf"):
+        assert any(route.path == path and route.methods == {"GET"} for route in app.routes)

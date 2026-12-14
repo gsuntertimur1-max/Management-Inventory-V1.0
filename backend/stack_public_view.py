@@ -10,12 +10,22 @@ import base64
 import binascii
 import hashlib
 import hmac
+import io
+import re
 import math
 import os
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from PIL import Image, ImageDraw
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
+from reportlab.graphics import renderPDF
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
 
 from backend.server import JWT_SECRET, db, get_current_user, now_iso
 from backend.role_four_config import has_role_permission
@@ -232,3 +242,118 @@ async def public_stack_view(
         ])).sort([("startDate", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size + 1).to_list(page_size + 1)
         result.update({"items": [treatment_row(row) for row in rows[:page_size]], "hasMore": len(rows) > page_size, "page": page})
     return JSONResponse(result, headers=PUBLIC_HEADERS)
+
+
+def file_slug(value):
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-") or "tumpukan"
+
+
+def qr_widget(code):
+    return QrCodeWidget(make_url(code), barLevel="M", barBorder=4)
+
+
+def qr_png(code):
+    """Integer-sized modules, four-module quiet zone, 300 dpi metadata."""
+    qr = qr_widget(code).qr
+    qr.make()
+    count = qr.getModuleCount()
+    scale = 12
+    size = (count + 8) * scale
+    image = Image.new("RGB", (size, size), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(count):
+        for col in range(count):
+            if qr.isDark(row, col):
+                x, y = (col + 4) * scale, (row + 4) * scale
+                draw.rectangle((x, y, x + scale - 1, y + scale - 1), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", dpi=(300, 300))
+    return buffer.getvalue()
+
+
+def qr_labels_pdf(codes, group_label):
+    """A4 portrait; twelve individually cuttable, vector QR labels per page."""
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setTitle("PEPEG - Stiker QR " + group_label)
+    page_width, page_height = A4
+    cols, rows = 3, 4
+    capacity = cols * rows
+    margin = 9 * mm
+    cell_w = (page_width - 2 * margin) / cols
+    cell_h = 63 * mm
+    top = page_height - 23 * mm
+    qr_size = 40 * mm
+    page_count = (len(codes) + capacity - 1) // capacity
+    for offset in range(0, len(codes), capacity):
+        pdf.setFillColor(colors.HexColor("#173B5B"))
+        pdf.setFont("Helvetica-Bold", 14)
+        pdf.drawString(margin, page_height - 12 * mm, "PEPEG - STIKER QR TUMPUKAN")
+        pdf.setFont("Helvetica", 9)
+        pdf.drawString(margin, page_height - 17 * mm, "Gudang Sunter Timur I & II | " + group_label)
+        pdf.drawRightString(page_width - margin, page_height - 17 * mm, f"{offset // capacity + 1}/{page_count}")
+        for index, code in enumerate(codes[offset:offset + capacity]):
+            x = margin + (index % cols) * cell_w
+            y = top - (index // cols + 1) * cell_h
+            mid = x + cell_w / 2
+            pdf.setStrokeColor(colors.HexColor("#9CA3AF"))
+            pdf.setDash(3, 2)
+            pdf.rect(x + 1 * mm, y + 1 * mm, cell_w - 2 * mm, cell_h - 2 * mm, stroke=1, fill=0)
+            pdf.setDash()
+            pdf.setFillColor(colors.black)
+            pdf.setFont("Helvetica-Bold", 9)
+            pdf.drawCentredString(mid, y + 57 * mm, "PEPEG | GST I & II")
+            font_size = 16
+            while font_size > 6 and pdf.stringWidth(code, "Helvetica-Bold", font_size) > cell_w - 6 * mm:
+                font_size -= 1
+            pdf.setFont("Helvetica-Bold", font_size)
+            pdf.drawCentredString(mid, y + 50 * mm, code)
+            qr = qr_widget(code)
+            x0, y0, x1, y1 = qr.getBounds()
+            scale = qr_size / max(x1 - x0, y1 - y0)
+            drawing = Drawing(qr_size, qr_size, transform=[scale, 0, 0, scale, -x0 * scale, -y0 * scale])
+            drawing.add(qr)
+            renderPDF.draw(drawing, pdf, mid - qr_size / 2, y + 8 * mm)
+            pdf.setFont("Helvetica", 8)
+            pdf.drawCentredString(mid, y + 4 * mm, "Scan QR - Lihat tanpa login")
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+def download_response(content, media_type, filename):
+    return Response(content, media_type=media_type, headers={
+        **PUBLIC_HEADERS, "Content-Disposition": f'attachment; filename="{filename}"'
+    })
+
+
+@router.get("/export/stack-qr.png")
+async def export_stack_qr(stackCode: str = Query(..., min_length=1, max_length=80), user: dict = Depends(get_current_user)):
+    if not enabled():
+        raise HTTPException(403, "Akses QR tumpukan dinonaktifkan")
+    code = stackCode.strip().upper()
+    await authorize_issue(user, code)
+    return download_response(qr_png(code), "image/png", f"QR_{file_slug(code)}.png")
+
+
+async def label_codes(user, group):
+    if group in {"BAZAR", "ECOM"}:
+        destination = BAZAR if group == "BAZAR" else ECOM
+        _ensure_destination_access(user, destination, write=False)
+        return list(consignment_stack_codes(destination)), destination
+    require_main_access(user)
+    codes = sorted(code for code in await valid_stack_codes() if code.split("/", 1)[0] == group)
+    if not codes:
+        raise HTTPException(404, "Gudang tidak valid atau belum memiliki kode tumpukan")
+    if len(codes) > 240:
+        raise HTTPException(400, "Jumlah tumpukan melebihi batas satu file QR")
+    return codes, group if group == "MP1" else "GBB " + group
+
+
+@router.get("/export/stack-qr-labels.pdf")
+async def export_qr_labels(group: str = Query(..., min_length=1, max_length=40), user: dict = Depends(get_current_user)):
+    if not enabled():
+        raise HTTPException(403, "Akses QR tumpukan dinonaktifkan")
+    group = group.strip().upper()
+    codes, label = await label_codes(user, group)
+    return download_response(qr_labels_pdf(codes, label), "application/pdf", f"Stiker_QR_{file_slug(group)}.pdf")

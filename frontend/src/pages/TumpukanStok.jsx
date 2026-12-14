@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { useData } from '../context/DataContext';
 import { apiError, downloadApiFile } from '../lib/api';
 import StackViewLinkButton from '../components/StackViewLinkButton';
+import StackQrDownload from '../components/StackQrDownload';
 import { formatNum } from '../mock';
 import { stackCodes, warehousesFromSettings, zonesForWarehouse } from '../lib/warehouses';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
@@ -87,6 +88,7 @@ const TumpukanStok = () => {
     </div>
 
     <div className="card-surface p-3 flex flex-wrap items-center gap-3">
+      <StackQrDownload group={warehouse} label={warehouse === 'MP1' ? 'MP1' : `GBB ${warehouse}`} />
       <div className="overflow-x-auto flex-1"><div className="flex gap-2 min-w-max">{warehouses.map((wh) => <button key={wh.code} onClick={() => chooseWarehouse(wh.code)} className={`px-4 py-2.5 rounded-lg text-sm font-semibold flex items-center gap-2 ${warehouse === wh.code ? 'bg-[#2563eb] text-white' : 'bg-[#101722] text-[#8b93a1]'}`}><Warehouse size={16} />{wh.name}</button>)}</div></div>
     </div>
 
@@ -103,7 +105,7 @@ const TumpukanStok = () => {
       </section>
 
       <aside className="card-surface p-5 h-fit xl:sticky xl:top-24">
-        <div className="flex justify-between"><div><div className="label-mono text-[10px]">Tumpukan dipilih</div><h2 className="font-display text-2xl font-bold mt-1">{selected}</h2></div><div className="flex gap-2 flex-wrap"><StackViewLinkButton stackCode={selected} /><button title="Download kartu tumpukan PDF" onClick={() => downloadApiFile(`/export/stack-card.pdf?stackCode=${encodeURIComponent(selected)}`, `kartu_tumpukan_${selected.replaceAll('/', '-')}.pdf`).catch((e) => toast.error(apiError(e)))} className="h-fit p-2 rounded-lg border border-[#242f3d] text-[#60a5fa]"><Printer size={17} /></button>{canWrite && <button onClick={() => setModal({ mode: 'add', data: blank(selected) })} className="btn-primary h-fit px-3 py-2 rounded-lg text-sm flex gap-2"><PackagePlus size={16} />Tambah</button>}</div></div>
+        <div className="flex justify-between"><div><div className="label-mono text-[10px]">Tumpukan dipilih</div><h2 className="font-display text-2xl font-bold mt-1">{selected}</h2></div><div className="flex gap-2 flex-wrap"><StackViewLinkButton stackCode={selected} /><StackQrDownload stackCode={selected} /><button title="Download kartu tumpukan PDF" onClick={() => downloadApiFile(`/export/stack-card.pdf?stackCode=${encodeURIComponent(selected)}`, `kartu_tumpukan_${selected.replaceAll('/', '-')}.pdf`).catch((e) => toast.error(apiError(e)))} className="h-fit p-2 rounded-lg border border-[#242f3d] text-[#60a5fa]"><Printer size={17} /></button>{canWrite && <button onClick={() => setModal({ mode: 'add', data: blank(selected) })} className="btn-primary h-fit px-3 py-2 rounded-lg text-sm flex gap-2"><PackagePlus size={16} />Tambah</button>}</div></div>
         <div className="mt-5 space-y-3">{(grouped[selected] || []).length === 0 ? <div className="border border-dashed border-[#29364a] rounded-xl p-8 text-center text-sm text-[#8b93a1]">Belum ada komoditas.</div> : (grouped[selected] || []).map((item) => <div key={item.id} className="rounded-xl border border-[#1d2a3a] bg-[#0b0f17] p-4">
           <div className="flex justify-between gap-2"><div><div className="font-semibold">{item.productName}</div><div className="label-mono text-[10px] mt-1">{item.sku}</div></div>{canWrite && <div className="flex"><button title="Ubah" onClick={() => openEdit(item)} className="p-2 text-[#60a5fa]"><Edit3 size={15} /></button><button title="Hapus" onClick={() => remove(item)} className="p-2 text-[#ef4444]"><Trash2 size={15} /></button></div>}</div>
           {item.arrangementAdjusted ? <div className="mt-3 rounded-lg bg-[#3b2a0b] p-2 text-xs text-[#fbbf24]">Stok berkurang karena pengeluaran. Perbarui susunan fisik.</div> : <div className="mt-3 space-y-1 font-mono text-sm">{(item.arrangements?.length ? item.arrangements : [{ hamparan: item.length, kaki: item.width, height: item.height }]).map((row, index) => <div key={index}>{row.hamparan} × {row.kaki} × {row.height} = {formatNum(row.hamparan * row.kaki * row.height)}</div>)}{Number(item.extraSecondary || 0) > 0 && <div>+ {formatNum(item.extraSecondary)} {item.secondary} tambahan</div>}<div className="pt-1 text-[#93c5fd]">Total {formatNum(item.secondaryCount)} {item.secondary}</div></div>}
