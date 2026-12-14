@@ -27,7 +27,7 @@ const SummaryCard = ({ icon: Icon, label, value, accent }) => <div className="ca
 </div>;
 
 const DashboardUnified = () => {
-  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow, dashboardPreview, initialDataReady, initialDataError, fetchAll } = useData();
+  const { user, products, consignmentStock, monitoringStock, consignmentDashboard, consignmentLastSync, consignmentSyncing, refreshConsignmentFlow, dashboardPreview, initialDataReady, initialDataError } = useData();
   const scopedDestination = roleDestination(user?.role);
   const mainReady = initialDataReady || Array.isArray(dashboardPreview?.products);
   const currentConsignment = initialDataReady || Boolean(consignmentLastSync);
@@ -95,7 +95,7 @@ const DashboardUnified = () => {
       <OperationalOutstandingPanel />
       <section className="card-surface p-6">
         <div className="flex items-center justify-between gap-3 mb-4"><div><div className="label-mono text-[10px]">Monitoring Lokasi</div><h2 className="font-display text-xl font-bold mt-1">{scopedDestination}</h2></div><span className="text-xs px-2.5 py-1 rounded-full bg-[#2563eb]/15 text-[#60a5fa]">{rows.length} baris</span></div>
-        {rows.length === 0 ? <p className="text-sm text-[#8b93a1]">Belum ada stok aktif pada lokasi ini.</p> : <div className="overflow-x-auto"><table className="w-full text-sm tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2.5 pr-3">SKU</th><th className="py-2.5 pr-3">Komoditi</th><th className="py-2.5 pr-3">Saluran</th><th className="py-2.5">Saldo</th></tr></thead><tbody>{rows.map((item) => <tr key={`${item.productId}-${item.channel}`} className="border-b border-[#131a24]"><td className="py-3 pr-3 font-mono text-xs text-[#93c5fd]">{item.sku || '—'}</td><td className="py-3 pr-3 font-medium">{item.name}</td><td className="py-3 pr-3">{item.channel}</td><td className="py-3 font-mono">{formatNum(item.qty)} {item.unit}</td></tr>)}</tbody></table></div>}
+        {!initialDataReady ? <p className="text-sm text-[#8b93a1]">{pendingValue}</p> : rows.length === 0 ? <p className="text-sm text-[#8b93a1]">Belum ada stok aktif pada lokasi ini.</p> : <div className="overflow-x-auto"><table className="w-full text-sm tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2.5 pr-3">SKU</th><th className="py-2.5 pr-3">Komoditi</th><th className="py-2.5 pr-3">Saluran</th><th className="py-2.5">Saldo</th></tr></thead><tbody>{rows.map((item) => <tr key={`${item.productId}-${item.channel}`} className="border-b border-[#131a24]"><td className="py-3 pr-3 font-mono text-xs text-[#93c5fd]">{item.sku || '—'}</td><td className="py-3 pr-3 font-medium">{item.name}</td><td className="py-3 pr-3">{item.channel}</td><td className="py-3 font-mono">{formatNum(item.qty)} {item.unit}</td></tr>)}</tbody></table></div>}
       </section>
     </div>;
   }
@@ -156,7 +156,7 @@ const DashboardUnified = () => {
     </section>
 
     <OperationalOutstandingPanel />
-    {initialDataReady ? <Dashboard /> : <section className="card-surface p-4 text-sm" role="status">{initialDataError ? <><span>Riwayat belum tersinkron. Saldo awal tidak mewakili seluruh data operasional. </span><button type="button" className="underline" onClick={() => fetchAll()}>Coba lagi</button></> : 'Memuat riwayat dan data operasional…'}</section>}
+    {initialDataReady ? <Dashboard /> : <section className="card-surface p-4 text-sm" role="status">{initialDataError ? 'Data ringkasan belum lengkap.' : 'Memuat ringkasan stok…'}</section>}
   </div>;
 };
 

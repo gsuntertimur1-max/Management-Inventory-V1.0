@@ -65,7 +65,7 @@ const isMoveInLoad = (load) => String(load?.sourceType || '').toUpperCase() === 
   || String(load?.poNo || '').toUpperCase().startsWith('PLT-IN/');
 
 const Penerimaan = () => {
-  const { products, settings, user, refreshInventoryFlow } = useData();
+  const { products, settings, user, refreshInboundPage } = useData();
   const navigate = useNavigate();
   const STACKS = stackCodes(settings?.warehouses);
   const [active, setActive] = useState([]);
@@ -376,7 +376,7 @@ const Penerimaan = () => {
         : (status ? `Bongkar selesai · Status PO: ${status}` : 'Bongkar selesai dan stok masuk tersimpan'));
       setCompletion(null);
       try {
-        await Promise.all([loadAll(), refreshInventoryFlow()]);
+        await Promise.all([loadAll(), refreshInboundPage()]);
       } catch (refreshError) {
         toast.warning('Bongkar sudah tersimpan. Sinkronisasi saldo belum berhasil; muat ulang sebelum menggunakan data.');
       }

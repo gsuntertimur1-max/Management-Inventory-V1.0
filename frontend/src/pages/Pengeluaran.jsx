@@ -160,7 +160,7 @@ const Pengeluaran = () => {
       }
     };
 
-    syncIfVisible();
+    // Route loader has already loaded the initial outbound snapshot.
     startTimer();
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('online', syncIfVisible);

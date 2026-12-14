@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Layers, AlertTriangle, Search, ClipboardList, ArrowUpRight, ArrowDownRight, Link2, Printer, ChevronDown } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { formatNum, formatDate } from '../mock';
-import { apiError, downloadApiFile } from '../lib/api';
+import api, { apiError, downloadApiFile } from '../lib/api';
 import { toast } from 'sonner';
 
 const StatCard = ({ icon: Icon, label, value, color }) => (
@@ -46,8 +46,29 @@ const DashboardDropdown = ({ title, meta, open, onToggle, children }) => (
   </div>
 );
 
+const useDeferredRows = (url, open) => {
+  const [result, setResult] = useState({ status: 'idle', rows: [] });
+  useEffect(() => {
+    if (!open) { setResult({ status: 'idle', rows: [] }); return undefined; }
+    const controller = new AbortController();
+    setResult({ status: 'loading', rows: [] });
+    api.get(url, { signal: controller.signal }).then(({ data }) => {
+      if (!controller.signal.aborted) {
+        if (!Array.isArray(data)) throw new Error('Respons daftar tidak valid');
+        setResult({ status: 'ready', rows: data });
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ status: 'error', rows: [] });
+    });
+    return () => controller.abort();
+  }, [url, open]);
+  return result;
+};
+
+const detailMessage = (status) => status === 'error' ? 'Gagal memuat. Tutup lalu buka kembali untuk mencoba lagi.' : 'Memuat data…';
+
 const Dashboard = () => {
-  const { products, transactions, outboundLoads, consignmentStock, monitoringStock, settings } = useData();
+  const { products, consignmentStock, monitoringStock, settings } = useData();
   const navigate = useNavigate();
   const [q, setQ] = useState('');
   const [lowAlertOpen, setLowAlertOpen] = useState(false);
@@ -57,6 +78,10 @@ const Dashboard = () => {
   const [bazarCardOpen, setBazarCardOpen] = useState(false);
   const [ecomCardOpen, setEcomCardOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
+  const documentDetail = useDeferredRows('/outbound-loads', pendingDocsOpen);
+  const activityDetail = useDeferredRows('/transactions', activityOpen);
+  const outboundLoads = documentDetail.rows;
+  const transactions = activityDetail.rows;
 
   const totalUnits = products.reduce((a, p) => a + p.stock, 0);
   const totalDamaged = products.reduce((a, p) => a + (p.damaged || 0), 0);
@@ -170,14 +195,14 @@ const Dashboard = () => {
 
       <DashboardDropdown
         title="CT / Memo / ND Belum Diselesaikan"
-        meta={`${pendingDocuments.length} dokumen masih terbuka`}
+        meta={documentDetail.status === 'ready' ? `${pendingDocuments.length} dokumen masih terbuka` : 'Buka untuk memuat dokumen'}
         open={pendingDocsOpen}
         onToggle={() => setPendingDocsOpen((value) => !value)}
       >
         <div className="flex justify-end mb-4">
           <button onClick={() => navigate('/pengeluaran')} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border border-[#2563eb] text-[#60a5fa]"><Link2 size={13} /> Buka Pengeluaran</button>
         </div>
-        {pendingDocuments.length === 0 ? <p className="text-sm text-[#8b93a1]">Tidak ada CT, Memo, atau ND terbuka. Semua dokumen sudah memiliki penyelesaian CR, SO, atau Retur.</p> : <div className="overflow-x-auto"><table className="w-full text-sm tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2.5 pr-4">Dokumen</th><th className="py-2.5 pr-4">Tujuan / Lokasi</th><th className="py-2.5 pr-4">Sisa Belum Diselesaikan</th><th className="py-2.5">Status</th></tr></thead><tbody>{pendingDocuments.map((load) => <tr key={load.id} className="border-b border-[#131a24]"><td className="py-3 pr-4"><div className="font-mono font-semibold text-[#93c5fd]">{load.document_type} · {load.ref}</div>{load.request_document && <div className="text-[11px] text-[#fbbf24] mt-1">Dasar: {load.request_document}</div>}<div className="text-[11px] text-[#6b7688] mt-1">Terbuka {documentAge(load.completed_at || load.created_at)}</div></td><td className="py-3 pr-4"><div>{load.consignment_destination || load.party || '—'}</div><div className="text-xs text-[#6b7688] mt-1">{load.consignment_zone || load.unit_loading || '—'}</div></td><td className="py-3 pr-4 text-xs">{load.pendingItems.map((item) => <div key={`${item.documentNo}-${item.productId}`}>{item.documentNo && <span className="text-[#6b7688]">{item.documentNo} · </span>}{item.name} · <span className="font-mono font-semibold">{formatNum(item.remaining)} {item.unit}</span></div>)}</td><td className="py-3 text-xs text-[#fbbf24]">{load.document_status || 'Menunggu CR/SO'}</td></tr>)}</tbody></table></div>}
+        {documentDetail.status !== 'ready' ? <p role="status">{detailMessage(documentDetail.status)}</p> : pendingDocuments.length === 0 ? <p className="text-sm text-[#8b93a1]">Tidak ada CT, Memo, atau ND terbuka. Semua dokumen sudah memiliki penyelesaian CR, SO, atau Retur.</p> : <div className="overflow-x-auto"><table className="w-full text-sm tbl"><thead><tr className="text-left border-b border-[#1a222e]"><th className="py-2.5 pr-4">Dokumen</th><th className="py-2.5 pr-4">Tujuan / Lokasi</th><th className="py-2.5 pr-4">Sisa Belum Diselesaikan</th><th className="py-2.5">Status</th></tr></thead><tbody>{pendingDocuments.map((load) => <tr key={load.id} className="border-b border-[#131a24]"><td className="py-3 pr-4"><div className="font-mono font-semibold text-[#93c5fd]">{load.document_type} · {load.ref}</div>{load.request_document && <div className="text-[11px] text-[#fbbf24] mt-1">Dasar: {load.request_document}</div>}<div className="text-[11px] text-[#6b7688] mt-1">Terbuka {documentAge(load.completed_at || load.created_at)}</div></td><td className="py-3 pr-4"><div>{load.consignment_destination || load.party || '—'}</div><div className="text-xs text-[#6b7688] mt-1">{load.consignment_zone || load.unit_loading || '—'}</div></td><td className="py-3 pr-4 text-xs">{load.pendingItems.map((item) => <div key={`${item.documentNo}-${item.productId}`}>{item.documentNo && <span className="text-[#6b7688]">{item.documentNo} · </span>}{item.name} · <span className="font-mono font-semibold">{formatNum(item.remaining)} {item.unit}</span></div>)}</td><td className="py-3 text-xs text-[#fbbf24]">{load.document_status || 'Menunggu CR/SO'}</td></tr>)}</tbody></table></div>}
       </DashboardDropdown>
 
       <DashboardDropdown
@@ -213,13 +238,13 @@ const Dashboard = () => {
 
       <DashboardDropdown
         title="Aktivitas Terakhir"
-        meta={`${Math.min(transactions.length, 8)} aktivitas terbaru`}
+        meta={activityDetail.status === 'ready' ? `${Math.min(transactions.length, 8)} aktivitas terbaru` : 'Buka untuk memuat aktivitas'}
         open={activityOpen}
         onToggle={() => setActivityOpen((value) => !value)}
       >
         <div className="space-y-2">
           {transactions.slice(0, 8).map((t) => <div key={t.id} className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#0b0f17] border border-[#151d28]"><div><div className="font-medium text-sm">{t.product}</div><div className="label-mono text-[10px]">{t.sku} · {formatDate(t.time)}</div></div><div className={`flex items-center gap-2 text-sm font-mono ${t.type === 'MASUK' ? 'text-[#22c55e]' : 'text-[#ef4444]'}`}>{t.type === 'MASUK' ? <ArrowDownRight size={15} /> : <ArrowUpRight size={15} />}<span className="text-xs px-2 py-0.5 rounded-full" style={{ background: t.type === 'MASUK' ? 'rgba(34,197,94,.15)' : 'rgba(239,68,68,.15)' }}>{t.type}</span><span className="font-semibold">{t.change > 0 ? '+' : ''}{t.change}</span></div></div>)}
-          {transactions.length === 0 && <p className="text-sm text-[#8b93a1]">Belum ada aktivitas.</p>}
+          {activityDetail.status !== 'ready' ? <p role="status">{detailMessage(activityDetail.status)}</p> : transactions.length === 0 && <p className="text-sm text-[#8b93a1]">Belum ada aktivitas.</p>}
         </div>
       </DashboardDropdown>
     </div>

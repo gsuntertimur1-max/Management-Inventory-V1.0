@@ -67,7 +67,7 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => 
 }[char]));
 
 const Riwayat = () => {
-  const { transactions, outboundLoads, fetchAll, canWrite } = useData();
+  const { transactions, outboundLoads, recordLoadingFeePayment, canWrite } = useData();
   const [q, setQ] = useState('');
   const [type, setType] = useState('SEMUA');
   const [kondisi, setKondisi] = useState('SEMUA');
@@ -313,13 +313,12 @@ const Riwayat = () => {
     }
     setSavingPayment(true);
     try {
-      await api.post(`/outbound-loads/${feePayment.loadId}/loading-fee-payment`, {
+      await recordLoadingFeePayment(feePayment.loadId, {
         amount,
         method: feePayment.method,
         payer: feePayment.payer,
         note: feePayment.note,
       });
-      await fetchAll();
       toast.success('Pembayaran biaya muat berhasil dicatat');
       setFeePayment(null);
     } catch (error) {

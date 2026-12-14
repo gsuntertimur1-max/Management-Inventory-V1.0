@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import './App.css';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { DataProvider, useData } from './context/DataContext';
 import Layout from './components/Layout';
@@ -56,14 +56,39 @@ const AccessDenied = ({ userRole }) => (
   </div>
 );
 
+// Only the current menu's required data blocks its forms; Dashboard may show
+// independent balances while its own lightweight requests are pending.
+const PageDataBoundary = ({ path, children }) => {
+  const { loadRouteData } = useData();
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState('starting');
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus('loading');
+    loadRouteData(path, controller.signal).then((ok) => {
+      if (!controller.signal.aborted) setStatus(ok ? 'ready' : 'error');
+    }).catch(() => {
+      if (!controller.signal.aborted) setStatus('error');
+    });
+    return () => controller.abort();
+  }, [path, attempt, loadRouteData]);
+  if (status === 'error') return <div className="space-y-4">
+    <section className="card-surface p-4" role="alert">Data menu belum berhasil dimuat. <button type="button" className="underline text-[#93c5fd]" onClick={() => { setStatus('starting'); setAttempt((n) => n + 1); }}>Coba lagi</button></section>
+    {path === '/' ? children : null}
+  </div>;
+  if (status === 'ready' || (path === '/' && status === 'loading')) return children;
+  return <div className="card-surface p-6 text-sm" role="status">Memuat data menu…</div>;
+};
+
 const Protected = ({ children, permission }) => {
   const { user, checking } = useData();
+  const { pathname } = useLocation();
   if (checking) return <Loading />;
   if (!user) return <Navigate to="/login" replace />;
   if (permission && !hasPermission(user.role, permission)) {
     return <Layout><AccessDenied userRole={user.role} /></Layout>;
   }
-  return <Layout>{children}</Layout>;
+  return <Layout><PageDataBoundary key={pathname} path={pathname}>{children}</PageDataBoundary></Layout>;
 };
 
 function AppRoutes() {
