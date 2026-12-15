@@ -728,6 +728,16 @@ def _rewrite_load_document_number(load: dict, old_no: str, new_no: str, event: d
         _rewrite_document_link_sources(link, old_no, new_no)
         for link in (revised.get("document_links") or [])
     ]
+    if "cancelled_documents" in revised:
+        revised["cancelled_documents"] = _replace_document_number_list(revised.get("cancelled_documents"), old_no, new_no)
+    if "cancellation_history" in revised:
+        revised["cancellation_history"] = [
+            {**event_row,
+             "documents": _replace_document_number_list(event_row.get("documents"), old_no, new_no),
+             "items": [{**item, "documentNo": _replace_document_number(item.get("documentNo"), old_no, new_no)}
+                       for item in event_row.get("items", [])]}
+            for event_row in revised.get("cancellation_history") or []
+        ]
     revised["document_number_correction_history"] = [
         *(revised.get("document_number_correction_history") or []),
         event,
@@ -777,7 +787,8 @@ async def correct_linked_number_under_document_lock(load_id: str, body: Document
     from backend.operational_guards import operation_guard, product_lock_keys, lock_keys
     old_no = _doc_key(body.oldDocumentNo)
     refs = {"$or": [{field: old_no} for field in ("ref", "documents", "items.documentNo",
-        "request_document", "document_links.sourceDocumentNo", "document_links.sourceDocumentNos", "document_links.sources.sourceDocumentNo")]}
+        "request_document", "document_links.sourceDocumentNo", "document_links.sourceDocumentNos", "document_links.sources.sourceDocumentNo",
+        "cancelled_documents", "cancellation_history.documents", "cancellation_history.items.documentNo")]}
     affected = await db.outbound_loads.find(refs, {"_id": 0, "id": 1, "items.productId": 1}).to_list(None)
     keys = lock_keys(product_lock_keys(item.get("productId", "") for row in affected for item in row.get("items", [])),
                      [f"outbound-document:{row['id']}" for row in affected if row.get("id")])
@@ -806,6 +817,8 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
 
     await ensure_document_not_retired(old_no)
     await ensure_document_not_retired(new_no)
+    if await db.outbound_loads.find_one({"document_links.no": {"$regex": f"^{re.escape(old_no)}$", "$options": "i"}}, {"_id": 1}):
+        raise HTTPException(409, "Nomor sudah menjadi dokumen tautan. Gunakan koreksi penyelesaian dokumen.")
     anchor = await db.outbound_loads.find_one({"id": load_id}, {"_id": 0})
     if not anchor:
         raise HTTPException(status_code=404, detail="Data pemuatan tidak ditemukan")
@@ -848,6 +861,9 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
             {"document_links.sourceDocumentNo": old_no},
             {"document_links.sourceDocumentNos": old_no},
             {"document_links.sources.sourceDocumentNo": old_no},
+            {"cancelled_documents": old_no},
+            {"cancellation_history.documents": old_no},
+            {"cancellation_history.items.documentNo": old_no},
         ]
     }
     sj_query = {
@@ -2588,6 +2604,15 @@ async def create_sales_return(load_id: str, body: SalesReturnInput, user: dict =
 
 @router.post("/outbound-settlements/so")
 async def settle_outbound_documents(body: MultiSettlementInput, user: dict = Depends(require_write)):
+    from backend.operational_guards import operation_guard, document_lock_keys, product_lock_keys, lock_keys
+    keys = lock_keys(document_lock_keys([body.documentNo, *(row.sourceDocumentNo for row in body.sources)]),
+                     product_lock_keys(item.productId for row in body.sources for item in row.items),
+                     [f"outbound-document:{row.loadId.strip()}" for row in body.sources])
+    async with operation_guard(keys):
+        return await _settle_outbound_documents(body, user)
+
+
+async def _settle_outbound_documents(body: MultiSettlementInput, user: dict):
     """Tautkan satu nomor SO ke satu atau beberapa ND/Memo/CT sekaligus.
 
     Setiap sumber menyimpan alokasi kuantumnya sendiri. Perubahan lintas beberapa
@@ -2772,6 +2797,23 @@ async def correct_outbound_settlement(
     body: SettlementCorrectionInput,
     user: dict = Depends(require_admin),
 ):
+    from backend.operational_guards import operation_guard, document_lock_keys, product_lock_keys, lock_keys
+    existing = await db.outbound_loads.find(
+        {"document_links": {"$elemMatch": {"type": "SO", "settlementBatchId": batch_id.strip()}}},
+        {"_id": 0, "id": 1, "ref": 1, "documents": 1, "items.productId": 1, "document_links": 1},
+    ).to_list(500)
+    old_refs = [ref for row in existing for ref in [row.get("ref", ""), *(row.get("documents") or []),
+        *(link.get("no", "") for link in row.get("document_links", []) if link.get("settlementBatchId") == batch_id.strip())]]
+    keys = lock_keys(document_lock_keys([body.documentNo, *old_refs, *(row.sourceDocumentNo for row in body.sources)]),
+                     product_lock_keys([*(item.get("productId", "") for row in existing for item in row.get("items", [])),
+                                        *(item.productId for row in body.sources for item in row.items)]),
+                     [*(f"outbound-document:{row['id']}" for row in existing if row.get("id")),
+                      *(f"outbound-document:{row.loadId.strip()}" for row in body.sources)])
+    async with operation_guard(keys):
+        return await _correct_outbound_settlement(batch_id, body, user)
+
+
+async def _correct_outbound_settlement(batch_id: str, body: SettlementCorrectionInput, user: dict):
     """Koreksi/batalkan satu batch tautan SO tanpa menyentuh stok fisik.
 
     Semua link dan transaksi dokumen pada settlementBatchId yang sama diperbarui

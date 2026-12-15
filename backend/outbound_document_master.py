@@ -226,7 +226,7 @@ def reference_filter(number, fields):
 LOAD_REFERENCE_FIELDS = ("ref", "documents", "items.documentNo", "request_document",
                          "document_links.no", "document_links.sourceDocumentNo",
                          "document_links.sourceDocumentNos", "document_links.sources.sourceDocumentNo",
-                         "cancellation_history.documents", "cancellation_history.items.documentNo")
+                         "cancelled_documents", "cancellation_history.documents", "cancellation_history.items.documentNo")
 SJ_REFERENCE_FIELDS = ("ref", "documents", "items.documentNo", "request_document")
 TX_REFERENCE_FIELDS = ("ref", "source_document", "parent_document", "request_document")
 
@@ -311,7 +311,7 @@ async def admin_correct_master(body: MasterAdminInput, request: Request, user: d
             event.update({"oldParty": master.get("party", ""), "newParty": party})
         else:
             active, linked, usage = await asyncio.gather(
-                db.outbound_loads.find_one({"$and": [{"status": {"$in": ["Menunggu", "Sedang Dimuat"]}}, reference_filter(number, LOAD_REFERENCE_FIELDS)]}, {"_id": 1}),
+                db.outbound_loads.find_one({"$and": [{"status": {"$in": ["Menunggu", "Sedang Dimuat"]}}, reference_filter(number, ("ref", "documents", "items.documentNo"))]}, {"_id": 1}),
                 db.outbound_loads.find_one(reference_filter(number, ["document_links.no"]), {"_id": 1}),
                 _so_usage(number),
             )

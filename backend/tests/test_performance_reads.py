@@ -205,3 +205,16 @@ def test_admin_document_route_and_retired_guard(monkeypatch):
     monkeypatch.setattr(flow, "db", DB())
     with pytest.raises(HTTPException):
         asyncio.run(flow.ensure_document_not_retired("SO/1"))
+
+
+def test_linked_rename_keeps_cancellation_history_under_new_number():
+    from backend.outbound_flow import _rewrite_load_document_number
+    old = {"ref": "SO/1", "documents": ["SO/1", "SO/2"], "items": [{"documentNo": "SO/1", "qty": 50}],
+           "cancelled_documents": ["SO/1"], "cancellation_history": [{"documents": ["SO/1"], "items": [{"documentNo": "SO/1", "qty": 10}], "reason": "Batal"}]}
+    corrected = _rewrite_load_document_number(old, "SO/1", "SO/3", {"time": "2026-12-15", "oldDocumentNo": "SO/1", "newDocumentNo": "SO/3"})
+    assert corrected["ref"] == "SO/3" and corrected["documents"] == ["SO/3", "SO/2"]
+    assert corrected["items"][0]["qty"] == 50
+    assert corrected["cancelled_documents"] == ["SO/3"]
+    assert corrected["cancellation_history"][0]["documents"] == ["SO/3"]
+    assert corrected["cancellation_history"][0]["items"][0] == {"documentNo": "SO/3", "qty": 10}
+    assert old["cancellation_history"][0]["documents"] == ["SO/1"]
