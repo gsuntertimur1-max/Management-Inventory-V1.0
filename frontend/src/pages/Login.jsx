@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, LogIn, QrCode } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { toast } from 'sonner';
+import { readConnectorDraft, CONNECTOR_PATH } from '../lib/connectorImport';
 
 const Login = () => {
   const { login } = useData();
@@ -14,7 +15,7 @@ const Login = () => {
   const submit = async (e) => {
     e.preventDefault();
     const res = await login(username, password);
-    if (res.ok) { toast.success('Berhasil masuk'); navigate('/'); }
+    if (res.ok) { toast.success('Berhasil masuk'); navigate(readConnectorDraft() ? CONNECTOR_PATH : '/'); }
     else toast.error(res.error || 'Nama pengguna atau kata sandi salah');
   };
 

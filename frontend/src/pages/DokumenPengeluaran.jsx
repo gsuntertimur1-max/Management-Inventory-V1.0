@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ClipboardList, FileText, Plus, RefreshCcw, Send } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -8,10 +8,12 @@ import SearchableProductSelect from '../components/SearchableProductSelect';
 import { formatNum } from '../mock';
 import { packagingText, quantityFromInput, quantityIsValid, totalWeight } from '../lib/packaging';
 import { usePagedRead } from '../lib/usePagedRead';
+import { readConnectorDraft, clearConnectorDraft, prepareConnectorForm } from '../lib/connectorImport';
 
 const inputCls = 'w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563eb]';
 const today = () => new Date().toISOString().slice(0, 10);
 const newItem = () => ({ productId: '', inputMode: 'WEIGHT', inputValue: '', orderedQty: 0 });
+const blankForm = () => ({ documentType:'SO',documentNo:'',documentDate:today(),party:'',transferScope:'',processMoNo:'',note:'',items:[newItem()] });
 
 const statusLabel = (status) => ({
   BELUM_DIAMBIL: 'Belum Diambil',
@@ -28,16 +30,34 @@ const DokumenPengeluaran = () => {
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('SEMUA');
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
-    documentType: 'SO',
-    documentNo: '',
-    documentDate: today(),
-    party: '',
-    transferScope: '',
-    processMoNo: '',
-    note: '',
-    items: [newItem()],
-  });
+  const [incoming, setIncoming] = useState(readConnectorDraft);
+  const [prepared] = useState(() => incoming?.data ? prepareConnectorForm(incoming.data, products) : null);
+  const [form, setForm] = useState(() => prepared && !prepared.errors.length ? prepared.form : blankForm());
+  const [connectorCheck, setConnectorCheck] = useState({state:'checking', message:''});
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const incomingNo = incoming?.data?.documentNo;
+  const checkedNo = form.documentNo.trim().toUpperCase();
+  useEffect(() => {
+    if (!incomingNo || !prepared || prepared.errors.length) return undefined;
+    if (checkedNo !== incomingNo || form.documentType !== 'SO') {
+      setConnectorCheck({state:'blocked',message:'Nomor/jenis dokumen berubah. Kirim ulang dari Connector atau gunakan input manual.'});
+      return undefined;
+    }
+    const controller = new AbortController();
+    setConnectorCheck({state:'checking',message:''});
+    api.get('/outbound-document-balance', {params:{documentNo:incomingNo},signal:controller.signal})
+      .then(({data}) => {
+        if (controller.signal.aborted) return;
+        if (data?.exists === true) setConnectorCheck({state:'blocked',message:'SO sudah terdaftar di PEPEG. Tidak ditambahkan ulang.'});
+        else if (data?.exists !== false) setConnectorCheck({state:'error',message:'Respons pemeriksaan duplikasi tidak valid.'});
+        else if (Object.values(data.legacyUsage || {}).some(row => Number(row.completedQty || 0) > 0 || Number(row.reservedQty || 0) > 0))
+          setConnectorCheck({state:'blocked',message:'SO memiliki riwayat pemuatan tanpa master. Periksa riwayat sebelum mendaftarkan kuantum induk.'});
+        else setConnectorCheck({state:'ready',message:'SO belum terdaftar; tidak ada pemuatan sebelumnya.'});
+      }).catch(() => { if (!controller.signal.aborted) setConnectorCheck({state:'error',message:'Pemeriksaan duplikasi gagal. Coba lagi.'}); });
+    return () => controller.abort();
+  }, [incomingNo, prepared, checkedNo, form.documentType, checkAttempt]);
+  const connectorBlocked = Boolean(incoming && (incoming.error || !prepared || prepared.errors.length || connectorCheck.state !== 'ready' || checkedNo !== incomingNo || form.documentType !== 'SO'));
+  const discardConnector = () => { clearConnectorDraft(); setIncoming(null); setForm(blankForm()); };
 
   const read = usePagedRead('/outbound-document-masters/page', {
     page, pageSize, documentType: typeFilter, q: query.trim(),
@@ -65,6 +85,9 @@ const DokumenPengeluaran = () => {
   };
 
   const createDocument = async () => {
+    if (saving || connectorBlocked) return;
+    if (incoming && !form.documentDate) return toast.error('Tanggal dokumen wajib diisi');
+    if (incoming && form.items.some(row => !row.productId || !Number.isFinite(Number(row.orderedQty)) || Number(row.orderedQty) <= 0)) return toast.error('Lengkapi semua baris komoditi Connector');
     const cleanItems = form.items.filter((row) => row.productId && Number(row.orderedQty || 0) > 0);
     if (!form.documentNo.trim()) return toast.error('Nomor dokumen wajib diisi');
     if (!form.party.trim()) return toast.error('Penerima/Tujuan wajib diisi');
@@ -93,10 +116,9 @@ const DokumenPengeluaran = () => {
       };
       const { data } = await api.post('/outbound-document-masters', payload);
       toast.success(`${data.documentType} ${data.documentNo} terdaftar sebagai outstanding pengeluaran`);
-      setForm({
-        documentType: 'SO', documentNo: '', documentDate: today(), party: '',
-        transferScope: '', processMoNo: '', note: '', items: [newItem()],
-      });
+      clearConnectorDraft();
+      setIncoming(null);
+      setForm(blankForm());
       setPage(1);
       setRefreshKey(value => value + 1);
     } catch (e) {
@@ -122,6 +144,18 @@ const DokumenPengeluaran = () => {
       <p className="text-sm text-[#8b93a1] mt-2 max-w-4xl">Daftarkan SO, TM Out, CT, ND, atau Memo sebelum kendaraan dibuat. Dokumen ini membentuk outstanding administratif saja; stok baru terreservasi saat kendaraan/pemuatan dijadwalkan.</p>
     </div>
 
+    {incoming && <section className="card-surface p-4 border border-[#2563eb] space-y-2" aria-label="Draft PEPEG Connector">
+      <div className="flex flex-wrap justify-between gap-2 items-center"><div className="font-semibold text-[#93c5fd]">PEPEG Connector · Draft ERP</div><button type="button" disabled={saving} onClick={discardConnector} className="text-xs underline text-[#fca5a5]">Batalkan draft / Input manual</button></div>
+      <p className="text-xs">Data dari ERP belum disimpan. Periksa formulir, lalu tekan Simpan Dokumen Outstanding.</p>
+      {incoming.error && <p role="alert" className="text-sm text-[#fca5a5]">{incoming.error}</p>}
+      {prepared?.errors.map((message,i)=><p key={i} className="text-sm text-[#fca5a5]">{message}</p>)}
+      {prepared?.warnings.map((message,i)=><p key={i} className="text-xs text-[#fbbf24]">{message}</p>)}
+      {prepared && !prepared.errors.length && <><p className="text-sm text-[#86efac]">SKU, kuantitas, serta kuantum yang tersedia telah dicocokkan dengan master PEPEG.</p>
+      <p role="status" className={connectorCheck.state === 'ready' ? 'text-sm text-[#86efac]' : 'text-sm text-[#fbbf24]'}>{connectorCheck.state === 'checking' ? 'Memeriksa duplikasi dan pemuatan sebelumnya…' : connectorCheck.message}</p>
+      {connectorCheck.state === 'error' && <button type="button" onClick={()=>setCheckAttempt(n=>n+1)} className="text-xs underline">Coba lagi</button>}
+      </>}
+      {prepared?.errors.length > 0 && <p className="text-xs">Perbaiki data di Connector lalu kirim ulang. Tidak ada baris yang diimpor sebagian.</p>}
+    </section>}
     <section className="card-surface p-5">
       <div className="flex items-center gap-2 mb-4"><Plus size={17} className="text-[#60a5fa]"/><div className="font-semibold">Daftarkan Dokumen Induk</div></div>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
@@ -162,7 +196,7 @@ const DokumenPengeluaran = () => {
       </div>
 
       <textarea rows={2} className={`${inputCls} mt-3`} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Catatan dokumen (opsional)"/>
-      <button onClick={createDocument} disabled={saving} className="btn-primary mt-3 px-5 py-2.5 rounded-lg text-sm font-semibold disabled:opacity-50">{saving ? 'Menyimpan…' : 'Simpan Dokumen Outstanding'}</button>
+      <button onClick={createDocument} disabled={saving || connectorBlocked} className="btn-primary mt-3 px-5 py-2.5 rounded-lg text-sm font-semibold disabled:opacity-50">{saving ? 'Menyimpan…' : 'Simpan Dokumen Outstanding'}</button>
     </section>
 
     <section className="card-surface p-5">

@@ -42,6 +42,9 @@ import OpnameGudang from './pages/OpnameGudang';
 import FefoLot from './pages/FefoLot';
 import AreaBarangRusak from './pages/AreaBarangRusak';
 import { hasPermission, roleLabel } from './lib/permissions';
+import { captureConnectorDraft } from './lib/connectorImport';
+
+captureConnectorDraft();
 
 const Loading = () => (
   <div className="app-bg flex items-center justify-center min-h-screen">

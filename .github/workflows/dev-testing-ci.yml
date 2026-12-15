@@ -23,7 +23,7 @@ jobs:
 
       - name: Test frontend role permissions
         working-directory: frontend
-        run: CI=true yarn test --watchAll=false --runInBand src/lib/permissions.test.js src/lib/outboundCompletion.test.js src/lib/pageDataPlan.test.js
+        run: CI=true yarn test --watchAll=false --runInBand src/lib/permissions.test.js src/lib/outboundCompletion.test.js src/lib/pageDataPlan.test.js src/lib/connectorImport.test.js
 
       - uses: actions/setup-python@v5
         with:
