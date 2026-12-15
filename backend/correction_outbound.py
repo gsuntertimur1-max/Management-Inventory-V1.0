@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from backend.server import db, get_operational_location, new_id, now_iso, require_admin
+from backend.server import db, get_operational_location, new_id, now_iso, require_admin, require_master_write
 from backend.operational_guards import operation_guard, surat_jalan_with_exact_locations
 from backend.outbound_flow import (
     DocumentNumberCorrectionInput,
@@ -181,7 +181,7 @@ async def list_completed_outbound_for_correction(user: dict = Depends(require_ad
 async def correct_active_outbound_document_number(
     load_id: str,
     body: OutboundDocumentNumberCorrectionInput,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_master_write),
 ):
     """Koreksi nomor dokumen untuk Menunggu, Sedang Dimuat, maupun Selesai.
 
