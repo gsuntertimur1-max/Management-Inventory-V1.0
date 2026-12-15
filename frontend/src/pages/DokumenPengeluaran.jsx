@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { ClipboardList, FileText, Plus, RefreshCcw, Send } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -7,6 +7,7 @@ import { useData } from '../context/DataContext';
 import SearchableProductSelect from '../components/SearchableProductSelect';
 import { formatNum } from '../mock';
 import { packagingText, quantityFromInput, quantityIsValid, totalWeight } from '../lib/packaging';
+import { usePagedRead } from '../lib/usePagedRead';
 
 const inputCls = 'w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563eb]';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -21,7 +22,9 @@ const statusLabel = (status) => ({
 const DokumenPengeluaran = () => {
   const navigate = useNavigate();
   const { products } = useData();
-  const [documents, setDocuments] = useState([]);
+  const [page, setPage] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pageSize = 10;
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('SEMUA');
   const [saving, setSaving] = useState(false);
@@ -36,12 +39,11 @@ const DokumenPengeluaran = () => {
     items: [newItem()],
   });
 
-  const load = async () => {
-    const { data } = await api.get('/outbound-document-masters');
-    setDocuments(data || []);
-  };
-
-  useEffect(() => { load().catch((e) => toast.error(apiError(e))); }, []);
+  const read = usePagedRead('/outbound-document-masters/page', {
+    page, pageSize, documentType: typeFilter, q: query.trim(),
+  }, { refreshKey, paused: saving });
+  const filtered = read.items;
+  const totalPages = Math.max(1, Math.ceil(read.total / pageSize));
 
   const setItem = (index, patch) => setForm((prev) => ({
     ...prev,
@@ -95,25 +97,14 @@ const DokumenPengeluaran = () => {
         documentType: 'SO', documentNo: '', documentDate: today(), party: '',
         transferScope: '', processMoNo: '', note: '', items: [newItem()],
       });
-      await load();
+      setPage(1);
+      setRefreshKey(value => value + 1);
     } catch (e) {
       toast.error(apiError(e));
     } finally {
       setSaving(false);
     }
   };
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return documents.filter((doc) => {
-      if (typeFilter !== 'SEMUA' && doc.documentType !== typeFilter) return false;
-      if (!q) return true;
-      return [
-        doc.documentNo, doc.documentType, doc.party, doc.status, doc.transferScope, doc.processMoNo,
-        ...(doc.items || []).flatMap((item) => [item.name, item.sku]),
-      ].filter(Boolean).join(' ').toLowerCase().includes(q);
-    });
-  }, [documents, query, typeFilter]);
 
   const processDocument = (doc) => {
     const params = new URLSearchParams({
@@ -178,14 +169,14 @@ const DokumenPengeluaran = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div><div className="font-semibold flex items-center gap-2"><ClipboardList size={17}/> Outstanding Dokumen</div><div className="text-xs text-[#8b93a1] mt-1">Selesai = kendaraan yang sudah selesai dimuat. Reservasi = kendaraan Menunggu/Sedang Dimuat. Sisa tersedia = kuantum dokumen yang masih dapat dijadwalkan.</div></div>
         <div className="flex flex-wrap gap-2">
-          <select className={inputCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="SEMUA">Semua</option><option value="SO">SO</option><option value="TM">TM Out</option><option value="CT">CT</option><option value="ND">ND</option><option value="MEMO">Memo</option></select>
-          <input className={inputCls} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari nomor / penerima / produk..."/>
-          <button onClick={() => load().catch((e) => toast.error(apiError(e)))} className="px-3 rounded-lg border border-[#334155] text-[#93c5fd]"><RefreshCcw size={15}/></button>
+          <select className={inputCls} value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}><option value="SEMUA">Semua</option><option value="SO">SO</option><option value="TM">TM Out</option><option value="CT">CT</option><option value="ND">ND</option><option value="MEMO">Memo</option></select>
+          <input className={inputCls} value={query} maxLength={200} onChange={(e) => { setQuery(e.target.value); setPage(1); }} placeholder="Cari nomor / penerima / produk..."/>
+          <button type="button" title="Perbarui daftar" disabled={saving} onClick={read.reload} className="px-3 rounded-lg border border-[#334155] text-[#93c5fd] disabled:opacity-40"><RefreshCcw size={15} className={read.status === 'loading' ? 'animate-spin' : ''}/></button>
         </div>
       </div>
 
       <div className="space-y-3">
-        {filtered.length === 0 ? <div className="py-8 text-center text-sm text-[#8b93a1]">Belum ada dokumen pengeluaran.</div> : filtered.map((doc) => <div key={doc.id || `${doc.documentType}-${doc.documentNo}`} className="rounded-xl border border-[#243044] p-4">
+        {read.status === 'loading' ? <div role="status" className="py-8 text-center text-sm text-[#8b93a1]">Memuat daftar dokumen…</div> : read.status === 'error' ? <div role="alert" className="py-8 text-center text-sm text-[#fca5a5]">Daftar dokumen gagal dimuat. <button type="button" onClick={read.reload} className="underline">Coba lagi</button></div> : filtered.length === 0 ? <div className="py-8 text-center text-sm text-[#8b93a1]">{page > 1 ? 'Halaman ini kosong.' : 'Tidak ada dokumen yang cocok.'}</div> : filtered.map((doc) => <div key={doc.id || `${doc.documentType}-${doc.documentNo}`} className="rounded-xl border border-[#243044] p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2"><FileText size={15} className="text-[#60a5fa]"/><span className="font-mono text-xs text-[#93c5fd]">{doc.documentType} · {doc.documentNo}</span></div>
@@ -206,6 +197,14 @@ const DokumenPengeluaran = () => {
           <div className="flex justify-end mt-4"><button onClick={() => processDocument(doc)} disabled={doc.status === 'SELESAI'} className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40"><Send size={13} className="inline mr-1"/>Proses Pengeluaran</button></div>
         </div>)}
       </div>
+      {read.status === 'ready' && <div className="mt-4 pt-4 border-t border-[#243044] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-[#8b93a1]">{read.total ? `${Math.min((page - 1) * pageSize + 1, read.total)}–${Math.min(page * pageSize, read.total)} dari ${formatNum(read.total)} dokumen` : '0 dokumen'}</span>
+        <div className="flex items-center gap-2">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(value => value - 1)} className="px-3 py-2 rounded-lg border border-[#334155] disabled:opacity-30">Sebelumnya</button>
+          <span>Halaman {page} / {totalPages}</span>
+          <button type="button" disabled={page >= totalPages} onClick={() => setPage(value => value + 1)} className="px-3 py-2 rounded-lg border border-[#334155] disabled:opacity-30">Berikutnya</button>
+        </div>
+      </div>}
     </section>
   </div>;
 };

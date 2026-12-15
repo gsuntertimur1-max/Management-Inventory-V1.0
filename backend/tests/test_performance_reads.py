@@ -85,3 +85,75 @@ def test_monitoring_projection_retains_quantity_and_cancelled_sources():
     assert {"documentNo", "items", "quantityCorrectionHistory"}.issubset(MONITOR_MASTER_PROJECTION)
     assert _load_so_refs({"document_type": "SO", "ref": "SO/1", "items": [{"documentNo": "SO/2"}],
         "cancellation_history": [{"documents": ["SO/3"]}]}) == {"SO/1", "SO/2", "SO/3"}
+
+
+def test_batched_document_balance_matches_single_balance_rules():
+    from backend.outbound_document_master import master_keys, collect_usage
+    from backend.outbound_flow import _balance_from_master
+    masters = [
+        {"documentNo": "SO/1", "documentType": "SO", "items": [{"productId": "P1", "orderedQty": 100}, {"productId": "P2", "orderedQty": 40}]},
+        {"documentNo": "SO/2", "documentType": "SO", "items": [{"productId": "P1", "orderedQty": 20}]},
+        {"documentNo": "CT/3", "documentType": "CT", "items": [{"productId": "P1", "orderedQty": 10}]},
+    ]
+    loads = [
+        {"document_type": "SO", "status": "Selesai", "ref": "so/1", "documents": ["SO/1", "SO/2", "SO/2"], "items": [
+            {"productId": "P1", "qty": 30}, {"productId": "P1", "documentNo": "SO/2", "qty": 20},
+            {"productId": "P2", "documentNo": "SO/1", "qty": 40}]},
+        {"document_type": "SO", "status": "Sedang Dimuat", "ref": "SO/1", "items": [{"productId": "P1", "qty": 50}]},
+        {"document_type": "SO", "status": "Menunggu", "ref": "SO/1", "items": [{"productId": "P1", "qty": 5}]},
+        {"document_type": "SO", "status": "Dibatalkan", "ref": "SO/1", "items": [{"productId": "P1", "qty": 999}]},
+        {"document_type": "ND", "status": "Selesai", "ref": "SO/1", "items": [{"productId": "P1", "qty": 999}]},
+        {"document_type": "SO", "status": "Selesai", "ref": "SO/9", "items": [{"productId": "P1", "documentNo": "SO/1", "qty": 999}]},
+        {"document_type": "CT", "status": "Menunggu", "ref": "CT/3", "items": [{"productId": "P1", "qty": 10}]},
+    ]
+    keys = master_keys(masters)
+    usage = collect_usage(loads, keys)
+    a = _balance_from_master(masters[0], usage[("SO", "SO/1")])
+    b = _balance_from_master(masters[1], usage[("SO", "SO/2")])
+    c = _balance_from_master(masters[2], usage[("CT", "CT/3")])
+    assert a["status"] == "SEBAGIAN" and a["items"][0]["completedQty"] == 30
+    assert a["items"][0]["reservedQty"] == 55 and a["items"][0]["remainingQty"] == 15
+    assert a["items"][1]["completedQty"] == 40
+    assert b["status"] == "SELESAI" and b["items"][0]["completedQty"] == 20
+    assert c["status"] == "BELUM_DIAMBIL" and c["items"][0]["remainingQty"] == 0
+
+
+def test_document_page_batches_only_visible_rows(monkeypatch):
+    import asyncio
+    from backend import outbound_document_master as module
+    from backend.outbound_document_master import master_filter, USAGE_PROJECTION
+    assert master_filter("SO", "A.*")["$or"][0] == {"documentNo": {"$regex": r"A\.\*", "$options": "i"}}
+    assert any(route.path == "/api/outbound-document-masters/page" for route in app.routes)
+    calls = []
+    master = {"documentType": "SO", "documentNo": "SO/2", "items": [{"productId": "P1", "orderedQty": 10}]}
+    class Cursor:
+        def sort(self, spec): assert spec == module.MASTER_SORT; return self
+        def skip(self, count): assert count == 10; return self
+        def limit(self, count): assert count == 10; return self
+        async def to_list(self, count): return [master]
+    class Masters:
+        def find(self, query, projection):
+            calls.append("masters")
+            assert query == {"documentType": "SO"}
+            return Cursor()
+        async def count_documents(self, query):
+            calls.append("count")
+            return 669
+    class Loads:
+        def find(self, query, projection):
+            calls.append("loads")
+            assert query["document_type"] == {"$in": ["SO"]}
+            assert query["$or"][0]["ref"]["$regex"] == "^(?:SO/2)$"
+            assert projection == USAGE_PROJECTION
+            class Result:
+                async def to_list(self, count): return []
+            return Result()
+    class DB:
+        outbound_documents = Masters()
+        outbound_loads = Loads()
+    monkeypatch.setattr(module, "db", DB())
+    result = asyncio.run(module.list_outbound_document_page(page=2, pageSize=10, documentType="SO", q="", user={"role": "Administrator"}))
+    assert result["total"] == 669 and result["items"][0]["items"][0]["remainingQty"] == 10
+    assert sorted(calls) == ["count", "loads", "masters"]
+    with pytest.raises(HTTPException):
+        asyncio.run(module.list_outbound_document_page(page=1, pageSize=10, documentType="SEMUA", q="", user={"role": "Operator"}))

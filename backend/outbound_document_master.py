@@ -1,10 +1,14 @@
+import asyncio
+import re
+from collections import defaultdict
 from typing import List, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.server import db, get_current_user, new_id, now_iso, normalize_channel, require_write
-from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _validate_pack_qty
+from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _balance_from_master, _validate_pack_qty
+from backend.role_four_config import has_role_permission
 
 router = APIRouter(prefix="/api")
 
@@ -29,20 +33,95 @@ class OutboundMasterCreateInput(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
-@router.get("/outbound-document-masters")
-async def list_outbound_document_masters(user: dict = Depends(get_current_user)):
-    docs = await db.outbound_documents.find({}, {"_id": 0}).sort([("documentDate", -1), ("createdAt", -1)]).to_list(2000)
-    rows = []
-    for doc in docs:
-        document_no = _doc_key(doc.get("documentNo"))
-        if not document_no:
-            continue
+MASTER_SORT = [("documentDate", -1), ("createdAt", -1), ("_id", -1)]
+USAGE_PROJECTION = {"_id": 0, "document_type": 1, "ref": 1, "documents": 1, "status": 1,
+                    "items.documentNo": 1, "items.productId": 1, "items.qty": 1}
+COUNTED_STATUSES = {"Menunggu", "Sedang Dimuat", "Selesai"}
+
+
+def master_keys(masters):
+    keys = set()
+    for master in masters:
+        number = _doc_key(master.get("documentNo"))
         try:
-            balance = await _so_balance(document_no)
+            kind = _document_type(number)
         except HTTPException:
             continue
-        rows.append(balance)
-    return rows
+        if master.get("documentNo") == number and master.get("documentType") == kind:
+            keys.add((kind, number))
+    return keys
+
+
+def collect_usage(loads, keys):
+    """Match _so_usage: same document type, linked ref, item ownership and status."""
+    usage = defaultdict(lambda: defaultdict(lambda: {"completedQty": 0.0, "reservedQty": 0.0}))
+    for load in loads:
+        status = load.get("status")
+        if status not in COUNTED_STATUSES:
+            continue
+        kind = load.get("document_type")
+        refs = {str(value).upper().removesuffix("\n") for value in [load.get("ref"), *(load.get("documents") or [])] if value}
+        linked = {(kind, ref) for ref in refs} & keys
+        if not linked:
+            continue
+        fallback = _doc_key(load.get("ref"))
+        field = "completedQty" if status == "Selesai" else "reservedQty"
+        for item in load.get("items", []):
+            target = (kind, _doc_key(item.get("documentNo") or fallback))
+            product_id = str(item.get("productId") or "")
+            if target in linked and product_id:
+                usage[target][product_id][field] += float(item.get("qty", 0) or 0)
+    return usage
+
+
+async def batch_balances(masters, *, bounded=False):
+    keys = master_keys(masters)
+    if not keys:
+        return []
+    query = {"document_type": {"$in": sorted({kind for kind, _ in keys})},
+             "status": {"$in": sorted(COUNTED_STATUSES)}}
+    if bounded:
+        regex = "^(?:" + "|".join(re.escape(number) for number in sorted({number for _, number in keys})) + ")$"
+        query["$or"] = [{field: {"$regex": regex, "$options": "i"}} for field in ("ref", "documents")]
+    loads = await db.outbound_loads.find(query, USAGE_PROJECTION).to_list(None)
+    usage = collect_usage(loads, keys)
+    return [_balance_from_master(master, usage.get((master.get("documentType"), master.get("documentNo")), {}))
+            for master in masters if (master.get("documentType"), master.get("documentNo")) in keys]
+
+
+def master_filter(document_type, q):
+    condition = {"documentType": document_type} if document_type != "SEMUA" else {}
+    if q.strip():
+        literal = re.escape(q.strip())
+        condition["$or"] = [{field: {"$regex": literal, "$options": "i"}}
+                            for field in ("documentNo", "party", "documentType", "transferScope", "processMoNo",
+                                          "items.name", "items.sku")]
+    return condition
+
+
+@router.get("/outbound-document-masters")
+async def list_outbound_document_masters(user: dict = Depends(get_current_user)):
+    docs = await db.outbound_documents.find({}, {"_id": 0}).sort(MASTER_SORT).to_list(2000)
+    return await batch_balances(docs)
+
+
+@router.get("/outbound-document-masters/page")
+async def list_outbound_document_page(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(10, ge=1, le=50),
+    documentType: Literal["SEMUA", "SO", "TM", "CT", "ND", "MEMO"] = "SEMUA",
+    q: str = Query("", max_length=200),
+    user: dict = Depends(get_current_user),
+):
+    if not has_role_permission(user.get("role"), "mainInventory"):
+        raise HTTPException(403, "Akses Gudang Utama tidak diizinkan")
+    query = master_filter(documentType, q)
+    masters, total = await asyncio.gather(
+        db.outbound_documents.find(query, {"_id": 0}).sort(MASTER_SORT)
+        .skip((page - 1) * pageSize).limit(pageSize).to_list(pageSize),
+        db.outbound_documents.count_documents(query),
+    )
+    return {"items": await batch_balances(masters, bounded=True), "total": total}
 
 
 @router.post("/outbound-document-masters")

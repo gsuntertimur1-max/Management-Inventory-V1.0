@@ -314,6 +314,11 @@ async def _so_balance(document_no: str, exclude_load_id: str = "") -> dict:
             "legacyUsage": usage,
         }
 
+    return _balance_from_master(master, usage)
+
+
+def _balance_from_master(master: dict, usage: dict[str, dict]) -> dict:
+    """Shared balance calculation for authoritative and batched read paths."""
     rows = []
     all_complete = bool(master.get("items"))
     any_completed = False
