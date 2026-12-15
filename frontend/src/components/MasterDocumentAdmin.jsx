@@ -23,7 +23,7 @@ export default function MasterDocumentAdmin({doc,products,onSaved}) {
   const product=products.find(row=>row.id===productId);
   const min=Number(item?.completedQty||0)+Number(item?.reservedQty||0);
   const qty=quantityFromInput(value,mode,product);
-  const history=[...(doc.masterCorrectionHistory||[]),...(doc.quantityCorrectionHistory||[]).map(row=>({...row,action:'QTY'})),...(doc.numberCorrectionHistory||[]).map(row=>({...row,action:'NUMBER'}))].sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
+  const history=[...new Map([...(doc.numberCorrectionHistory||[]).map(row=>({...row,action:'NUMBER'})),...(doc.quantityCorrectionHistory||[]).map(row=>({...row,action:'QTY'})),...(doc.masterCorrectionHistory||[])].map((row,i)=>[row.id||'legacy-'+i,row])).values()].sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
   const pickItem=id=>{
     const row=(doc.items||[]).find(i=>i.productId===id);
     const p=products.find(i=>i.id===id);
@@ -43,7 +43,7 @@ export default function MasterDocumentAdmin({doc,products,onSaved}) {
     if(action==='QTY'&&(!product||!quantityIsValid(qty,product)||!Number.isFinite(qty)||qty+1e-9<min)){setError('Kuantitas tidak valid atau di bawah jumlah selesai + reservasi.');return;}
     setBusy(true);
     try{
-      if(action==='QTY')await api.post('/outbound-document-quantity-correction',{documentNo:doc.documentNo,productId,orderedQty:qty,reason:reason.trim()});
+      if(action==='QTY')await api.post('/outbound-document-quantity-correction',{documentNo:doc.documentNo,productId,orderedQty:qty,expectedUpdatedAt:doc.updatedAt||'',reason:reason.trim()});
       else await api.post('/outbound-document-masters/admin-correction',{documentNo:doc.documentNo,action,expectedUpdatedAt:doc.updatedAt||'',newDocumentNo:action==='NUMBER'?value.trim().toUpperCase():'',newParty:action==='PARTY'?value.trim():'',reason:reason.trim()});
       toast.success('Koreksi dokumen berhasil disimpan');setAction('');onSaved();
     }catch(e){setError(apiError(e));}
@@ -52,13 +52,13 @@ export default function MasterDocumentAdmin({doc,products,onSaved}) {
   return <div className="mt-4 border-t border-[#243044] pt-3 space-y-3">
     <div className="text-[10px] font-semibold text-[#8b93a1]">PENGELOLAAN DOKUMEN · SUPERADMIN</div>
     <div className="flex flex-wrap gap-2">
-      <button type="button" className={btn} disabled={closed||busy||active||completed} onClick={()=>open('NUMBER')}><Pencil size={13}/> Edit nomor</button>
+      <button type="button" className={btn} disabled={closed||busy} onClick={()=>open('NUMBER')}><Pencil size={13}/> Edit nomor</button>
       <button type="button" className={btn} disabled={closed||busy||active||completed} onClick={()=>open('PARTY')}><Pencil size={13}/> Edit penerima</button>
       <button type="button" className={btn} disabled={closed||busy} onClick={()=>open('QTY')}><FilePenLine size={13}/> Edit kuantum</button>
       <button type="button" className={btn+' text-[#fca5a5]'} disabled={closed||busy||active||doc.status==='SELESAI'} onClick={()=>open('CANCEL')}><Ban size={13}/> {completed?'Tutup sisa':'Batalkan dokumen'}</button>
       <button type="button" className={btn} disabled={busy} onClick={()=>open('HISTORY')}><History size={13}/> Riwayat koreksi ({history.length})</button>
     </div>
-    {(active||completed)&&!closed&&<p className="text-xs text-[#8b93a1]">Nomor yang memiliki riwayat pemuatan perlu Koreksi Operasional. Perubahan penerima langsung dibatasi. Batalkan/selesaikan antrean sebelum menutup dokumen.</p>}
+    {(active||completed)&&!closed&&<p className="text-xs text-[#8b93a1]">Koreksi nomor terkait pemuatan akan menyelaraskan referensi historis. Edit penerima dibatasi jika ada riwayat. Selesaikan/batalkan antrean sebelum menutup dokumen.</p>}
     {action&&<div className="rounded-lg border border-[#334155] p-3 space-y-3">
       <div className="flex justify-between gap-2"><strong className="text-sm">{{NUMBER:'Koreksi nomor dokumen',PARTY:'Koreksi penerima',QTY:'Koreksi kuantum induk',CANCEL:completed?'Tutup sisa outstanding':'Batalkan dokumen',HISTORY:'Riwayat koreksi'}[action]}</strong><button type="button" disabled={busy} className="text-xs underline" onClick={()=>setAction('')}>Tutup</button></div>
       {action==='HISTORY'?<div className="space-y-2">{!history.length?<p className="text-sm text-[#8b93a1]">Belum ada koreksi.</p>:history.map((row,i)=><div key={row.id||i} className="border-b border-[#243044] pb-2 text-xs space-y-1">
@@ -73,6 +73,7 @@ export default function MasterDocumentAdmin({doc,products,onSaved}) {
           <label className="text-xs">Kuantum baru<input className={input} type="number" min="0" step="any" value={value} disabled={busy} onChange={e=>setValue(e.target.value)}/></label></div>
           <p className="text-xs">Awal: {formatNum(item?.orderedQty||0)} {item?.unit} · Minimum selesai + reservasi: {formatNum(min)} {item?.unit} · Baru: {formatNum(qty)} {item?.unit} ({formatNum(totalWeight(qty,product))} {product?.measureUnit||'kg'})</p>
         </div>}
+        {action==='NUMBER'&&(active||completed)&&<p className="text-xs text-[#fbbf24]">Referensi pemuatan dan Surat Jalan akan dikoreksi. Cetak ulang dokumen yang diperlukan.</p>}
         {action==='CANCEL'&&<p className="text-sm text-[#fbbf24]">{completed?'Hanya sisa outstanding yang ditutup. Barang yang sudah dimuat dan Surat Jalan tidak berubah.':'Dokumen tidak dapat dipakai untuk pemuatan baru. Riwayat tetap tersimpan.'}</p>}
         <label className="text-xs block">Alasan wajib<textarea rows={2} maxLength={500} className={input} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)} placeholder="Alasan koreksi dari ERP"/></label>
         {error&&<p role="alert" className="text-xs text-[#fca5a5]">{error}</p>}

@@ -183,9 +183,16 @@ def test_master_closure_preserves_ordered_and_completed():
 def test_admin_document_route_and_retired_guard(monkeypatch):
     import asyncio
     from backend import outbound_flow as flow
-    from backend.server import require_admin
-    route = next(r for r in app.routes if r.path == "/api/outbound-document-masters/admin-correction")
-    assert require_admin in {dependency.call for dependency in route.dependant.dependencies}
+    from backend.server import require_master_write
+    for path in ("/api/outbound-document-masters/admin-correction", "/api/outbound-document-quantity-correction",
+                 "/api/operational-corrections/outbound/{load_id}/document-number"):
+        route = next(r for r in app.routes if r.path == path)
+        assert require_master_write in {dependency.call for dependency in route.dependant.dependencies}
+    for role in ("Kepala Gudang", "Supervisor", "Operator", "QC", "Pemantau"):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(require_master_write({"role": role}))
+        assert exc.value.status_code == 403
+    assert asyncio.run(require_master_write({"role": "Superadmin"}))["role"] == "Superadmin"
     with pytest.raises(HTTPException):
         asyncio.run(flow.ensure_document_not_retired("SO/1", {"documentLifecycle": "DITUTUP"}))
     class Docs:

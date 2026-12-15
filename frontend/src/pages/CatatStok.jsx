@@ -368,6 +368,11 @@ const CatatStok = ({ panel = '' }) => {
     api.get('/outbound-document-balance', { params: { documentNo: requestedDocumentNo } })
       .then(({ data }) => {
         if (cancelled || !data?.exists) return;
+        if (['DIBATALKAN','DITUTUP'].includes(data.status)) {
+          setOutboundPrefillNo(requestedDocumentNo);
+          toast.error('Dokumen telah dibatalkan/ditutup. Tidak dapat dipakai untuk pemuatan baru.');
+          return;
+        }
         const docType = data.documentType || searchParams.get('documentType') || 'SO';
         const remainingRows = (data.items || [])
           .filter((item) => Number(item.remainingQty || 0) > 0)

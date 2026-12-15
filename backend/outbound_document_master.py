@@ -6,8 +6,8 @@ from typing import List, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from backend.server import db, get_current_user, new_id, now_iso, normalize_channel, require_write, require_admin
-from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _balance_from_master, _validate_pack_qty, ensure_document_not_retired, CLOSED_DOCUMENT_STATES, _so_usage
+from backend.server import db, get_current_user, new_id, now_iso, normalize_channel, require_write, require_master_write
+from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _balance_from_master, _validate_pack_qty, ensure_document_not_retired, CLOSED_DOCUMENT_STATES, _so_usage, DocumentNumberCorrectionInput, correct_linked_number_under_document_lock
 from backend.role_four_config import has_role_permission
 
 router = APIRouter(prefix="/api")
@@ -265,7 +265,7 @@ def validate_closure(master, usage, active=False, linked=False):
 
 
 @router.post("/outbound-document-masters/admin-correction")
-async def admin_correct_master(body: MasterAdminInput, request: Request, user: dict = Depends(require_admin)):
+async def admin_correct_master(body: MasterAdminInput, request: Request, user: dict = Depends(require_master_write)):
     from backend.operational_guards import idempotent_operation, document_lock_keys
     number = _doc_key(body.documentNo)
     new_number = _doc_key(body.newDocumentNo)
@@ -285,11 +285,20 @@ async def admin_correct_master(body: MasterAdminInput, request: Request, user: d
         if body.action == "NUMBER":
             if not new_number or number == new_number or _document_type(new_number) != master.get("documentType"):
                 raise HTTPException(400, "Nomor baru wajib berbeda dan jenis dokumen harus sama")
-            if await has_document_references(number):
-                raise HTTPException(409, "Nomor sudah memiliki riwayat pemuatan/SJ/transaksi. Gunakan Koreksi Operasional agar semua referensi ikut diperbaiki.")
             if await db.outbound_documents.find_one({"documentNo": new_number}, {"_id": 1}) or await has_document_references(new_number):
                 raise HTTPException(409, "Nomor baru sudah digunakan")
             await ensure_document_not_retired(new_number)
+            if await has_document_references(number):
+                # Delegate existing linked-document correction, including SJ and
+                # transaction snapshots, under the same document + product locks.
+                anchor = await db.outbound_loads.find_one(
+                    {"$and": [{"status": {"$in": ["Menunggu", "Sedang Dimuat", "Selesai"]}},
+                              {"$or": [{field: number} for field in ("ref", "documents", "items.documentNo")]}]},
+                    {"_id": 0, "id": 1})
+                if not anchor or not anchor.get("id"):
+                    raise HTTPException(409, "Hanya ada referensi historis/tautan tanpa pemuatan yang dapat dikoreksi. Periksa Koreksi Nomor di Pengeluaran.")
+                return await correct_linked_number_under_document_lock(
+                    anchor["id"], DocumentNumberCorrectionInput(oldDocumentNo=number, newDocumentNo=new_number, reason=body.reason), user)
             updates["documentNo"] = new_number
             event.update({"oldDocumentNo": number, "newDocumentNo": new_number})
         elif body.action == "PARTY":

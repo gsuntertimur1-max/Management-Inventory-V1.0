@@ -17,6 +17,7 @@ from backend.server import (
     operational_now,
     require_write,
     require_admin,
+    require_master_write,
     require_cost_view,
     ensure_channel_stock,
     normalize_channel,
@@ -104,8 +105,9 @@ class DocumentCancelInput(BaseModel):
 class SOQuantityCorrectionInput(BaseModel):
     documentNo: str
     productId: str
-    orderedQty: float = Field(gt=0)
+    orderedQty: float = Field(gt=0, allow_inf_nan=False)
     reason: str = Field(min_length=3, max_length=500)
+    expectedUpdatedAt: str | None = Field(default=None, max_length=80)
 
 
 class DocumentNumberCorrectionInput(BaseModel):
@@ -548,7 +550,7 @@ async def outbound_document_balance(documentNo: str, user: dict = Depends(get_cu
 
 
 @router.post("/outbound-document-quantity-correction")
-async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, user: dict = Depends(require_admin)):
+async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, user: dict = Depends(require_master_write)):
     from backend.operational_guards import operation_guard, document_lock_keys, product_lock_keys, lock_keys
     document_no = _doc_key(body.documentNo)
     async with operation_guard(lock_keys(document_lock_keys([document_no]), product_lock_keys([body.productId]))):
@@ -572,6 +574,8 @@ async def _correct_outbound_document_quantity(body: SOQuantityCorrectionInput, u
         raise HTTPException(status_code=404, detail=f"Master {document_type} belum tersedia")
 
     await ensure_document_not_retired(document_no, master)
+    if body.expectedUpdatedAt is not None and str(master.get("updatedAt") or "") != body.expectedUpdatedAt:
+        raise HTTPException(409, "Dokumen berubah. Perbarui daftar sebelum koreksi.")
     if await db.outbound_loads.find_one({"document_links.no": {"$regex": f"^{re.escape(document_no)}$", "$options": "i"}}, {"_id": 1}):
         raise HTTPException(409, "Nomor ini sudah digunakan sebagai dokumen tautan. Gunakan koreksi penyelesaian dokumen.")
     items = [dict(item) for item in (master.get("items") or [])]
@@ -761,8 +765,27 @@ def _rewrite_surat_jalan_document_number(sj: dict, old_no: str, new_no: str, eve
 async def correct_outbound_document_number(
     load_id: str,
     body: DocumentNumberCorrectionInput,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_master_write),
 ):
+    from backend.operational_guards import operation_guard, document_lock_keys, product_lock_keys, lock_keys
+    old_no, new_no = _doc_key(body.oldDocumentNo), _doc_key(body.newDocumentNo)
+    async with operation_guard(document_lock_keys([old_no, new_no])):
+        return await correct_linked_number_under_document_lock(load_id, body, user)
+
+
+async def correct_linked_number_under_document_lock(load_id: str, body: DocumentNumberCorrectionInput, user: dict):
+    from backend.operational_guards import operation_guard, product_lock_keys, lock_keys
+    old_no = _doc_key(body.oldDocumentNo)
+    refs = {"$or": [{field: old_no} for field in ("ref", "documents", "items.documentNo",
+        "request_document", "document_links.sourceDocumentNo", "document_links.sourceDocumentNos", "document_links.sources.sourceDocumentNo")]}
+    affected = await db.outbound_loads.find(refs, {"_id": 0, "id": 1, "items.productId": 1}).to_list(None)
+    keys = lock_keys(product_lock_keys(item.get("productId", "") for row in affected for item in row.get("items", [])),
+                     [f"outbound-document:{row['id']}" for row in affected if row.get("id")])
+    async with operation_guard(keys):
+        return await _correct_outbound_document_number(load_id, body, user)
+
+
+async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCorrectionInput, user: dict):
     """Koreksi salah ketik nomor dokumen tanpa mengubah stok atau kuantum.
 
     Berlaku untuk antrean Menunggu, Sedang Dimuat, dan transaksi Selesai.
@@ -771,8 +794,8 @@ async def correct_outbound_document_number(
     """
     old_no = _doc_key(body.oldDocumentNo)
     new_no = _doc_key(body.newDocumentNo)
-    if not old_no or not new_no:
-        raise HTTPException(status_code=400, detail="Nomor dokumen lama dan baru wajib diisi")
+    if not old_no or not new_no or len(body.reason.strip()) < 3:
+        raise HTTPException(status_code=400, detail="Nomor dokumen lama, baru, dan alasan wajib diisi")
     if old_no == new_no:
         raise HTTPException(status_code=400, detail="Nomor dokumen baru masih sama dengan nomor lama")
 
@@ -875,6 +898,8 @@ async def correct_outbound_document_number(
                 event,
             ]
             candidate["lastNumberCorrection"] = event
+            candidate["masterCorrectionHistory"] = [*(candidate.get("masterCorrectionHistory") or []),
+                                                      {**event, "action": "NUMBER", "documentNo": old_no}]
             candidate["updatedAt"] = timestamp
             candidate["updatedBy"] = user.get("name", "")
             result = await db.outbound_documents.replace_one({"id": master.get("id")}, candidate, upsert=False)
