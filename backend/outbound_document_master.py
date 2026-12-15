@@ -3,11 +3,11 @@ import re
 from collections import defaultdict
 from typing import List, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from backend.server import db, get_current_user, new_id, now_iso, normalize_channel, require_write
-from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _balance_from_master, _validate_pack_qty
+from backend.server import db, get_current_user, new_id, now_iso, normalize_channel, require_write, require_admin
+from backend.outbound_flow import PARTIAL_DOCUMENT_TYPES, _doc_key, _document_type, _so_balance, _balance_from_master, _validate_pack_qty, ensure_document_not_retired, CLOSED_DOCUMENT_STATES, _so_usage
 from backend.role_four_config import has_role_permission
 
 router = APIRouter(prefix="/api")
@@ -111,11 +111,16 @@ async def list_outbound_document_page(
     pageSize: int = Query(10, ge=1, le=50),
     documentType: Literal["SEMUA", "SO", "TM", "CT", "ND", "MEMO"] = "SEMUA",
     q: str = Query("", max_length=200),
+    lifecycle: Literal["SEMUA", "AKTIF", "ARSIP"] = "SEMUA",
     user: dict = Depends(get_current_user),
 ):
     if not has_role_permission(user.get("role"), "mainInventory"):
         raise HTTPException(403, "Akses Gudang Utama tidak diizinkan")
     query = master_filter(documentType, q)
+    if lifecycle == "AKTIF":
+        query["documentLifecycle"] = {"$nin": sorted(CLOSED_DOCUMENT_STATES)}
+    elif lifecycle == "ARSIP":
+        query["documentLifecycle"] = {"$in": sorted(CLOSED_DOCUMENT_STATES)}
     masters, total = await asyncio.gather(
         db.outbound_documents.find(query, {"_id": 0}).sort(MASTER_SORT)
         .skip((page - 1) * pageSize).limit(pageSize).to_list(pageSize),
@@ -126,6 +131,12 @@ async def list_outbound_document_page(
 
 @router.post("/outbound-document-masters")
 async def create_outbound_document_master(body: OutboundMasterCreateInput, user: dict = Depends(require_write)):
+    from backend.operational_guards import operation_guard, document_lock_keys
+    async with operation_guard(document_lock_keys([body.documentNo])):
+        return await _create_outbound_document_master(body, user)
+
+
+async def _create_outbound_document_master(body: OutboundMasterCreateInput, user: dict):
     document_no = _doc_key(body.documentNo)
     detected_type = _document_type(document_no)
     if detected_type != body.documentType:
@@ -142,6 +153,7 @@ async def create_outbound_document_master(body: OutboundMasterCreateInput, user:
     if existing:
         raise HTTPException(status_code=409, detail=f"{body.documentType} {document_no} sudah terdaftar")
 
+    await ensure_document_not_retired(document_no)
     transfer_scope = body.transferScope.strip().upper()
     process_mo_no = body.processMoNo.strip().upper()
     if body.documentType == "TM":
@@ -195,3 +207,114 @@ async def create_outbound_document_master(body: OutboundMasterCreateInput, user:
     }
     await db.outbound_documents.insert_one(dict(doc))
     return await _so_balance(document_no)
+
+
+class MasterAdminInput(BaseModel):
+    action: Literal["NUMBER", "PARTY", "CANCEL"]
+    documentNo: str = Field(min_length=2, max_length=150)
+    expectedUpdatedAt: str = Field(default="", max_length=80)
+    newDocumentNo: str = Field(default="", max_length=150)
+    newParty: str = Field(default="", max_length=200)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+def reference_filter(number, fields):
+    value = {"$regex": f"^{re.escape(number)}$", "$options": "i"}
+    return {"$or": [{field: value} for field in fields]}
+
+
+LOAD_REFERENCE_FIELDS = ("ref", "documents", "items.documentNo", "request_document",
+                         "document_links.no", "document_links.sourceDocumentNo",
+                         "document_links.sourceDocumentNos", "document_links.sources.sourceDocumentNo",
+                         "cancellation_history.documents", "cancellation_history.items.documentNo")
+SJ_REFERENCE_FIELDS = ("ref", "documents", "items.documentNo", "request_document")
+TX_REFERENCE_FIELDS = ("ref", "source_document", "parent_document", "request_document")
+
+
+async def has_document_references(number):
+    rows = await asyncio.gather(
+        db.outbound_loads.find_one(reference_filter(number, LOAD_REFERENCE_FIELDS), {"_id": 1}),
+        db.surat_jalan.find_one(reference_filter(number, SJ_REFERENCE_FIELDS), {"_id": 1}),
+        db.transactions.find_one(reference_filter(number, TX_REFERENCE_FIELDS), {"_id": 1}),
+    )
+    return any(rows)
+
+
+def validate_closure(master, usage, active=False, linked=False):
+    if active or any(float(row.get("reservedQty", 0) or 0) > 1e-9 for row in usage.values()):
+        raise HTTPException(409, "Masih ada antrean atau pemuatan aktif. Selesaikan/batalkan pemuatan terlebih dahulu.")
+    if linked:
+        raise HTTPException(409, "Nomor sudah digunakan sebagai dokumen tautan. Gunakan koreksi penyelesaian dokumen.")
+    ids = {str(row.get("productId") or "") for row in master.get("items", [])}
+    if any(pid not in ids and float(row.get("completedQty", 0) or 0) > 1e-9 for pid, row in usage.items()):
+        raise HTTPException(409, "Ada komoditi pemuatan di luar master. Selesaikan koreksi integritas dahulu.")
+    items = []
+    any_completed = False
+    for row in master.get("items", []):
+        ordered = float(row.get("orderedQty", 0) or 0)
+        completed = float(usage.get(str(row.get("productId") or ""), {}).get("completedQty", 0) or 0)
+        if completed > ordered + 1e-9:
+            raise HTTPException(409, "Kuantitas selesai melebihi master. Koreksi integritas dahulu.")
+        any_completed = any_completed or completed > 1e-9
+        items.append({"productId": row.get("productId"), "sku": row.get("sku"), "name": row.get("name"),
+                      "unit": row.get("unit"), "orderedQty": ordered, "completedQty": completed,
+                      "closedRemainderQty": max(0.0, ordered - completed)})
+    if not any(row["closedRemainderQty"] > 1e-9 for row in items):
+        raise HTTPException(409, "Dokumen telah selesai penuh; tidak ada sisa yang dapat dibatalkan.")
+    return ("DITUTUP" if any_completed else "DIBATALKAN"), items
+
+
+@router.post("/outbound-document-masters/admin-correction")
+async def admin_correct_master(body: MasterAdminInput, request: Request, user: dict = Depends(require_admin)):
+    from backend.operational_guards import idempotent_operation, document_lock_keys
+    number = _doc_key(body.documentNo)
+    new_number = _doc_key(body.newDocumentNo)
+    if len(body.reason.strip()) < 3:
+        raise HTTPException(400, "Alasan koreksi minimal 3 karakter")
+    async def action():
+        master = await db.outbound_documents.find_one({"documentNo": number}, {"_id": 0})
+        if not master:
+            raise HTTPException(404, "Dokumen induk tidak ditemukan")
+        await ensure_document_not_retired(number, master)
+        if str(master.get("updatedAt") or "") != body.expectedUpdatedAt:
+            raise HTTPException(409, "Dokumen berubah. Perbarui daftar sebelum melakukan koreksi.")
+        now = now_iso()
+        event = {"id": new_id(), "action": body.action, "time": now, "by": user.get("name", ""),
+                 "reason": body.reason.strip(), "documentNo": number}
+        updates = {"updatedAt": now, "updatedBy": user.get("name", "")}
+        if body.action == "NUMBER":
+            if not new_number or number == new_number or _document_type(new_number) != master.get("documentType"):
+                raise HTTPException(400, "Nomor baru wajib berbeda dan jenis dokumen harus sama")
+            if await has_document_references(number):
+                raise HTTPException(409, "Nomor sudah memiliki riwayat pemuatan/SJ/transaksi. Gunakan Koreksi Operasional agar semua referensi ikut diperbaiki.")
+            if await db.outbound_documents.find_one({"documentNo": new_number}, {"_id": 1}) or await has_document_references(new_number):
+                raise HTTPException(409, "Nomor baru sudah digunakan")
+            await ensure_document_not_retired(new_number)
+            updates["documentNo"] = new_number
+            event.update({"oldDocumentNo": number, "newDocumentNo": new_number})
+        elif body.action == "PARTY":
+            party = body.newParty.strip()
+            if len(party) < 2 or party == str(master.get("party") or ""):
+                raise HTTPException(400, "Penerima baru wajib berbeda dan minimal 2 karakter")
+            if await has_document_references(number):
+                raise HTTPException(409, "Dokumen memiliki riwayat pemuatan/SJ/transaksi. Perubahan penerima langsung tidak diizinkan agar dokumen historis tetap konsisten.")
+            updates["party"] = party
+            event.update({"oldParty": master.get("party", ""), "newParty": party})
+        else:
+            active, linked, usage = await asyncio.gather(
+                db.outbound_loads.find_one({"$and": [{"status": {"$in": ["Menunggu", "Sedang Dimuat"]}}, reference_filter(number, LOAD_REFERENCE_FIELDS)]}, {"_id": 1}),
+                db.outbound_loads.find_one(reference_filter(number, ["document_links.no"]), {"_id": 1}),
+                _so_usage(number),
+            )
+            state, items = validate_closure(master, usage, bool(active), bool(linked))
+            updates.update({"documentLifecycle": state, "closedAt": now, "closedBy": user.get("name", ""), "closureReason": body.reason.strip()})
+            event.update({"newStatus": state, "items": items})
+        result = await db.outbound_documents.update_one(
+            {"id": master.get("id"), "documentNo": number, "updatedAt": master.get("updatedAt")},
+            {"$set": updates, "$push": {"masterCorrectionHistory": event}},
+        )
+        if result.matched_count != 1:
+            raise HTTPException(409, "Dokumen berubah selama koreksi. Muat ulang.")
+        return {"ok": True, "documentNo": updates.get("documentNo", number), "event": event}
+    return await idempotent_operation(request, user, "master-document-admin:" + number,
+                                      document_lock_keys([number, new_number] if body.action == "NUMBER" else [number]), action)

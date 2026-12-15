@@ -256,6 +256,26 @@ class SettlementCorrectionInput(BaseModel):
 
 
 PARTIAL_DOCUMENT_TYPES = {"SO", "TM", "ND", "MEMO", "CT"}
+CLOSED_DOCUMENT_STATES = {"DIBATALKAN", "DITUTUP"}
+
+
+async def ensure_document_not_retired(document_no: str, master=None):
+    """Reject closed masters and superseded numbers."""
+    key = _doc_key(document_no)
+    if master is None:
+        master = await db.outbound_documents.find_one(
+            {"documentNo": key}, {"_id": 0, "documentLifecycle": 1},
+        )
+    if (master or {}).get("documentLifecycle") in CLOSED_DOCUMENT_STATES:
+        raise HTTPException(409, f"Dokumen {key} sudah dibatalkan/ditutup dan tidak dapat digunakan")
+    if not master:
+        renamed = await db.outbound_documents.find_one(
+            {"masterCorrectionHistory": {"$elemMatch": {"action": "NUMBER", "oldDocumentNo": key}}},
+            {"_id": 0, "documentNo": 1},
+        )
+        if renamed:
+            raise HTTPException(409, f"Nomor {key} sudah dikoreksi. Gunakan {renamed.get('documentNo', '')}")
+
 
 
 def _document_type(document_no: str) -> str:
@@ -319,6 +339,7 @@ async def _so_balance(document_no: str, exclude_load_id: str = "") -> dict:
 
 def _balance_from_master(master: dict, usage: dict[str, dict]) -> dict:
     """Shared balance calculation for authoritative and batched read paths."""
+    closed = master.get("documentLifecycle") in CLOSED_DOCUMENT_STATES
     rows = []
     all_complete = bool(master.get("items"))
     any_completed = False
@@ -337,9 +358,10 @@ def _balance_from_master(master: dict, usage: dict[str, dict]) -> dict:
             "completedQty": completed,
             "reservedQty": reserved,
             "committedQty": committed,
-            "remainingQty": remaining,
+            "remainingQty": 0.0 if closed else remaining,
+            "closedRemainderQty": remaining if closed else 0.0,
         })
-    status = "SELESAI" if all_complete else "SEBAGIAN" if any_completed else "BELUM_DIAMBIL"
+    status = master["documentLifecycle"] if closed else "SELESAI" if all_complete else "SEBAGIAN" if any_completed else "BELUM_DIAMBIL"
     return {**master, "exists": True, "status": status, "items": rows}
 
 
@@ -376,6 +398,7 @@ async def _prepare_so_documents(
             {"documentNo": document_no, "documentType": _document_type(document_no)},
             {"_id": 0},
         )
+        await ensure_document_not_retired(document_no, current)
         if _document_type(document_no) != "SO":
             linked = await db.outbound_loads.find_one({"document_links.no": {"$regex": f"^{re.escape(document_no)}$", "$options": "i"}}, {"_id": 1})
             if linked:
@@ -526,10 +549,20 @@ async def outbound_document_balance(documentNo: str, user: dict = Depends(get_cu
 
 @router.post("/outbound-document-quantity-correction")
 async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, user: dict = Depends(require_admin)):
+    from backend.operational_guards import operation_guard, document_lock_keys, product_lock_keys, lock_keys
+    document_no = _doc_key(body.documentNo)
+    async with operation_guard(lock_keys(document_lock_keys([document_no]), product_lock_keys([body.productId]))):
+        return await _correct_outbound_document_quantity(body, user)
+
+
+async def _correct_outbound_document_quantity(body: SOQuantityCorrectionInput, user: dict):
+    import math
+    if not math.isfinite(body.orderedQty) or len(body.reason.strip()) < 3:
+        raise HTTPException(400, "Kuantitas dan alasan koreksi tidak valid")
     document_no = _doc_key(body.documentNo)
     document_type = _document_type(document_no)
-    if document_type not in {"SO", "MEMO", "ND", "CT"}:
-        raise HTTPException(status_code=400, detail="Koreksi kuantum induk hanya berlaku untuk SO, Memo, ND, atau CT")
+    if document_type not in PARTIAL_DOCUMENT_TYPES:
+        raise HTTPException(status_code=400, detail="Jenis dokumen tidak mendukung koreksi kuantum")
 
     master = await db.outbound_documents.find_one(
         {"documentNo": document_no, "documentType": document_type},
@@ -538,14 +571,18 @@ async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, us
     if not master:
         raise HTTPException(status_code=404, detail=f"Master {document_type} belum tersedia")
 
+    await ensure_document_not_retired(document_no, master)
+    if await db.outbound_loads.find_one({"document_links.no": {"$regex": f"^{re.escape(document_no)}$", "$options": "i"}}, {"_id": 1}):
+        raise HTTPException(409, "Nomor ini sudah digunakan sebagai dokumen tautan. Gunakan koreksi penyelesaian dokumen.")
     items = [dict(item) for item in (master.get("items") or [])]
     index = next((i for i, item in enumerate(items) if str(item.get("productId") or "") == body.productId), -1)
     if index < 0:
         raise HTTPException(status_code=404, detail=f"Komoditas tidak ditemukan pada master {document_type}")
 
     product = await db.products.find_one({"id": body.productId}, {"_id": 0})
-    if product:
-        _validate_pack_qty(product, float(body.orderedQty))
+    if not product:
+        raise HTTPException(404, "Master komoditi tidak ditemukan")
+    _validate_pack_qty(product, float(body.orderedQty))
 
     usage = await _so_usage(document_no)
     used = usage.get(body.productId, {})
@@ -582,6 +619,9 @@ async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, us
         "reason": body.reason.strip(),
     }
     items[index]["orderedQty"] = new_qty
+    items[index]["inputMode"] = "QTY"
+    items[index]["inputValue"] = new_qty
+    items[index]["unitWeight"] = float(product.get("weight", 0) or 0)
     history = list(master.get("quantityCorrectionHistory") or []) + [event]
     await db.outbound_documents.update_one(
         {"documentNo": document_no, "documentType": document_type},
@@ -609,7 +649,7 @@ async def correct_outbound_document_quantity(body: SOQuantityCorrectionInput, us
         changed = False
         for item in load.get("items") or []:
             row = dict(item)
-            source = _doc_key(row.get("documentNo") or "")
+            source = _doc_key(row.get("documentNo") or load.get("ref"))
             if source == document_no and str(row.get("productId") or "") == body.productId:
                 row["documentQty"] = new_qty
                 changed = True
@@ -741,6 +781,8 @@ async def correct_outbound_document_number(
     if old_type != new_type:
         raise HTTPException(status_code=400, detail=f"Jenis dokumen harus tetap {old_type}")
 
+    await ensure_document_not_retired(old_no)
+    await ensure_document_not_retired(new_no)
     anchor = await db.outbound_loads.find_one({"id": load_id}, {"_id": 0})
     if not anchor:
         raise HTTPException(status_code=404, detail="Data pemuatan tidak ditemukan")
@@ -2530,6 +2572,7 @@ async def settle_outbound_documents(body: MultiSettlementInput, user: dict = Dep
     party = body.party.strip()
     if not document_no.upper().startswith("SO/"):
         raise HTTPException(status_code=400, detail="Nomor penyelesaian harus berupa dokumen SO")
+    await ensure_document_not_retired(document_no)
     if not party:
         raise HTTPException(status_code=400, detail="Penerima/Tujuan SO wajib diisi")
     if await db.outbound_loads.find_one({"$or": [{"ref": document_no}, {"document_links.no": document_no}]}):
@@ -2742,6 +2785,7 @@ async def correct_outbound_settlement(
         requested_sources = list(body.sources or [])
         if not document_no.upper().startswith("SO/"):
             raise HTTPException(status_code=400, detail="Nomor penyelesaian harus berupa dokumen SO")
+        await ensure_document_not_retired(document_no)
         if not party:
             raise HTTPException(status_code=400, detail="Penerima/Tujuan SO wajib diisi")
         if not requested_sources:
@@ -2989,6 +3033,7 @@ async def settle_outbound_document(load_id: str, body: SettlementInput, user: di
     party = body.party.strip()
     if not document_no.upper().startswith("SO/"):
         raise HTTPException(status_code=400, detail="Nomor penyelesaian harus berupa dokumen SO")
+    await ensure_document_not_retired(document_no)
     if not party:
         raise HTTPException(status_code=400, detail="Penerima/Tujuan SO wajib diisi")
     if await db.outbound_loads.find_one({"$or": [{"ref": document_no}, {"document_links.no": document_no}]}):

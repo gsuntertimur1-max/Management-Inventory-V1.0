@@ -157,3 +157,44 @@ def test_document_page_batches_only_visible_rows(monkeypatch):
     assert sorted(calls) == ["count", "loads", "masters"]
     with pytest.raises(HTTPException):
         asyncio.run(module.list_outbound_document_page(page=1, pageSize=10, documentType="SEMUA", q="", user={"role": "Operator"}))
+
+
+def test_master_closure_preserves_ordered_and_completed():
+    from backend.outbound_document_master import validate_closure
+    from backend.outbound_flow import _balance_from_master
+    master = {"documentNo": "SO/1", "documentType": "SO", "items": [{"productId": "p", "orderedQty": 100}]}
+    usage = {"p": {"completedQty": 30, "reservedQty": 0}}
+    state, items = validate_closure(master, usage)
+    assert state == "DITUTUP" and items[0]["closedRemainderQty"] == 70
+    assert validate_closure(master, {})[0] == "DIBATALKAN"
+    closed = _balance_from_master({**master, "documentLifecycle": state}, usage)
+    assert closed["status"] == state
+    assert closed["items"][0]["orderedQty"] == 100
+    assert closed["items"][0]["completedQty"] == 30
+    assert closed["items"][0]["remainingQty"] == 0 and closed["items"][0]["closedRemainderQty"] == 70
+    for bad in ({"active": True}, {"linked": True}):
+        with pytest.raises(HTTPException):
+            validate_closure(master, usage, **bad)
+    for bad_usage in ({"p": {"completedQty": 100}}, {"p": {"reservedQty": 1}}, {"unknown": {"completedQty": 1}}):
+        with pytest.raises(HTTPException):
+            validate_closure(master, bad_usage)
+
+
+def test_admin_document_route_and_retired_guard(monkeypatch):
+    import asyncio
+    from backend import outbound_flow as flow
+    from backend.server import require_admin
+    route = next(r for r in app.routes if r.path == "/api/outbound-document-masters/admin-correction")
+    assert require_admin in {dependency.call for dependency in route.dependant.dependencies}
+    with pytest.raises(HTTPException):
+        asyncio.run(flow.ensure_document_not_retired("SO/1", {"documentLifecycle": "DITUTUP"}))
+    class Docs:
+        async def find_one(self, query, projection):
+            if "masterCorrectionHistory" in query:
+                return {"documentNo": "SO/2"}
+            return None
+    class DB:
+        outbound_documents = Docs()
+    monkeypatch.setattr(flow, "db", DB())
+    with pytest.raises(HTTPException):
+        asyncio.run(flow.ensure_document_not_retired("SO/1"))

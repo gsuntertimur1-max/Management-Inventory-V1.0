@@ -108,6 +108,7 @@ MONITOR_LOAD_PROJECTION = {
 MONITOR_MASTER_PROJECTION = {
     "_id": 0, "id": 1, "documentType": 1, "documentNo": 1, "party": 1, "items": 1,
     "createdAt": 1, "updatedAt": 1, "quantityCorrectionHistory": 1, "lastQuantityCorrection": 1,
+    "documentLifecycle": 1,
 }
 
 async def build_so_monitoring() -> dict:
@@ -328,6 +329,12 @@ async def build_so_monitoring() -> dict:
             else:
                 status = "BELUM_DIAMBIL"
 
+        if (master or {}).get("documentLifecycle") in {"DIBATALKAN", "DITUTUP"}:
+            status = master["documentLifecycle"]
+            for row in item_rows:
+                row["closedRemainderQty"] = row.get("outstandingQty")
+                row["remainingQty"] = 0.0
+                row["outstandingQty"] = 0.0
         history_rows.sort(key=lambda row: row.get("completedAt") or row.get("createdAt") or "", reverse=True)
         last_activity = _latest_value([
             *((row.get("completedAt") or row.get("createdAt") or "") for row in history_rows),
@@ -366,6 +373,7 @@ async def build_so_monitoring() -> dict:
         "notStarted": sum(1 for row in records if row.get("status") == "BELUM_DIAMBIL"),
         "problem": sum(1 for row in records if row.get("status") == "BERMASALAH"),
         "legacy": sum(1 for row in records if row.get("status") == "ARSIP_LEGACY"),
+        "closed": sum(1 for row in records if row.get("status") in {"DIBATALKAN", "DITUTUP"}),
         "needsMaster": sum(1 for row in records if row.get("status") == "PERLU_KUANTUM_SO"),
         "outstanding": sum(1 for row in records if row.get("status") in {"BELUM_DIAMBIL", "DALAM_ANTREAN", "SEBAGIAN", "BERMASALAH", "PERLU_KUANTUM_SO"}),
         "errors": sum(1 for row in records for issue in row.get("issues", []) if issue.get("severity") == "ERROR"),
@@ -593,7 +601,7 @@ async def build_source_document_outstanding() -> dict:
 
         # User meminta hanya sumber dokumen yang outstanding. Arsip selesai/legacy tidak
         # memenuhi definisi tersebut dan sengaja tidak ditampilkan.
-        if status in {"SELESAI", "ARSIP_LEGACY"}:
+        if status in {"SELESAI", "ARSIP_LEGACY"} or (master or {}).get("documentLifecycle") in {"DIBATALKAN", "DITUTUP"}:
             continue
 
         history_rows.sort(
