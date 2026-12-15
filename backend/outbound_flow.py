@@ -887,6 +887,14 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
     loads = await db.outbound_loads.find(load_query, {"_id": 0}).to_list(5000)
     surat_jalan = await db.surat_jalan.find(sj_query, {"_id": 0}).to_list(5000)
     transactions = await db.transactions.find(transaction_query, {"_id": 0}).to_list(10000)
+    # Lot provenance uses sourceDocument as a lookup key when goods are returned
+    # or their source stack is corrected. Rewrite the reference, never lot quantities.
+    affected_ids = [row["id"] for row in loads if row.get("id")]
+    lot_movements = await db.stack_lot_movements.find(
+        {"loadId": {"$in": affected_ids}, "sourceDocument": old_no}, {"_id": 0}
+    ).to_list(None) if affected_ids else []
+    if any(not row.get("id") for row in lot_movements):
+        raise HTTPException(409, "Jejak lot tidak memiliki ID lengkap. Koreksi nomor dibatalkan.")
 
     if not masters and not loads and not surat_jalan and not transactions:
         raise HTTPException(status_code=404, detail="Referensi nomor dokumen lama tidak ditemukan")
@@ -947,6 +955,14 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
                 raise HTTPException(status_code=409, detail="Riwayat transaksi berubah saat koreksi nomor")
             replacements.append((db.transactions, "id", transaction.get("id"), transaction))
 
+        for movement in lot_movements:
+            candidate = {**movement, "sourceDocument": new_no}
+            result = await db.stack_lot_movements.replace_one(
+                {"id": movement["id"], "sourceDocument": old_no}, candidate, upsert=False)
+            if result.matched_count != 1:
+                raise HTTPException(409, "Referensi lot berubah saat koreksi nomor")
+            replacements.append((db.stack_lot_movements, "id", movement["id"], movement))
+
         await db.transactions.insert_one({
             "id": audit_id,
             "operation_id": audit_id,
@@ -967,6 +983,7 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
             "new_document_no": new_no,
             "affected_load_ids": [load.get("id") for load in loads if load.get("id")],
             "affected_surat_jalan_ids": [sj.get("id") for sj in surat_jalan if sj.get("id")],
+            "affected_lot_movement_ids": [movement["id"] for movement in lot_movements],
             "correction_event_id": event["id"],
         })
         audit_written = True
@@ -984,6 +1001,7 @@ async def _correct_outbound_document_number(load_id: str, body: DocumentNumberCo
         "affectedLoads": len(loads),
         "affectedSuratJalan": len(surat_jalan),
         "affectedTransactions": len(transactions),
+        "affectedLotMovements": len(lot_movements),
         "masterUpdated": bool(masters),
         "eventId": event["id"],
     }
