@@ -9,6 +9,8 @@ import { formatNum } from '../mock';
 import { packagingText, quantityFromInput, quantityIsValid, totalWeight } from '../lib/packaging';
 import { usePagedRead } from '../lib/usePagedRead';
 import { readConnectorDraft, clearConnectorDraft, prepareConnectorForm } from '../lib/connectorImport';
+import { canonicalRole } from '../lib/permissions';
+import MasterDocumentAdmin from '../components/MasterDocumentAdmin';
 
 const inputCls = 'w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563eb]';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -19,16 +21,20 @@ const statusLabel = (status) => ({
   BELUM_DIAMBIL: 'Belum Diambil',
   SEBAGIAN: 'Sebagian',
   SELESAI: 'Selesai',
+  DIBATALKAN: 'Dibatalkan',
+  DITUTUP: 'Sisa Ditutup',
 }[status] || status || 'Belum Diambil');
 
 const DokumenPengeluaran = () => {
   const navigate = useNavigate();
-  const { products } = useData();
+  const { products, user } = useData();
+  const canManage = canonicalRole(user?.role) === 'Administrator';
   const [page, setPage] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const pageSize = 10;
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('SEMUA');
+  const [lifecycle, setLifecycle] = useState('AKTIF');
   const [saving, setSaving] = useState(false);
   const [incoming, setIncoming] = useState(readConnectorDraft);
   const [prepared] = useState(() => incoming?.data ? prepareConnectorForm(incoming.data, products) : null);
@@ -48,7 +54,7 @@ const DokumenPengeluaran = () => {
     api.get('/outbound-document-balance', {params:{documentNo:incomingNo},signal:controller.signal})
       .then(({data}) => {
         if (controller.signal.aborted) return;
-        if (data?.exists === true) setConnectorCheck({state:'blocked',message:'SO sudah terdaftar di PEPEG. Tidak ditambahkan ulang.'});
+        if (data?.exists === true) setConnectorCheck({state:'blocked',message:'SO sudah terdaftar di PEPEG. Superadmin dapat mengoreksi melalui daftar Outstanding Dokumen.'});
         else if (data?.exists !== false) setConnectorCheck({state:'error',message:'Respons pemeriksaan duplikasi tidak valid.'});
         else if (Object.values(data.legacyUsage || {}).some(row => Number(row.completedQty || 0) > 0 || Number(row.reservedQty || 0) > 0))
           setConnectorCheck({state:'blocked',message:'SO memiliki riwayat pemuatan tanpa master. Periksa riwayat sebelum mendaftarkan kuantum induk.'});
@@ -60,7 +66,7 @@ const DokumenPengeluaran = () => {
   const discardConnector = () => { clearConnectorDraft(); setIncoming(null); setForm(blankForm()); };
 
   const read = usePagedRead('/outbound-document-masters/page', {
-    page, pageSize, documentType: typeFilter, q: query.trim(),
+    page, pageSize, documentType: typeFilter, q: query.trim(), lifecycle,
   }, { refreshKey, paused: saving });
   const filtered = read.items;
   const totalPages = Math.max(1, Math.ceil(read.total / pageSize));
@@ -204,6 +210,7 @@ const DokumenPengeluaran = () => {
         <div><div className="font-semibold flex items-center gap-2"><ClipboardList size={17}/> Outstanding Dokumen</div><div className="text-xs text-[#8b93a1] mt-1">Selesai = kendaraan yang sudah selesai dimuat. Reservasi = kendaraan Menunggu/Sedang Dimuat. Sisa tersedia = kuantum dokumen yang masih dapat dijadwalkan.</div></div>
         <div className="flex flex-wrap gap-2">
           <select className={inputCls} value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}><option value="SEMUA">Semua</option><option value="SO">SO</option><option value="TM">TM Out</option><option value="CT">CT</option><option value="ND">ND</option><option value="MEMO">Memo</option></select>
+          <select className={inputCls} value={lifecycle} onChange={e => { setLifecycle(e.target.value); setPage(1); }} aria-label="Status dokumen"><option value="AKTIF">Tidak dibatalkan/ditutup</option><option value="SEMUA">Semua dokumen</option><option value="ARSIP">Dibatalkan / ditutup</option></select>
           <input className={inputCls} value={query} maxLength={200} onChange={(e) => { setQuery(e.target.value); setPage(1); }} placeholder="Cari nomor / penerima / produk..."/>
           <button type="button" title="Perbarui daftar" disabled={saving} onClick={read.reload} className="px-3 rounded-lg border border-[#334155] text-[#93c5fd] disabled:opacity-40"><RefreshCcw size={15} className={read.status === 'loading' ? 'animate-spin' : ''}/></button>
         </div>
@@ -228,7 +235,9 @@ const DokumenPengeluaran = () => {
               })}</tbody>
             </table>
           </div>
-          <div className="flex justify-end mt-4"><button onClick={() => processDocument(doc)} disabled={doc.status === 'SELESAI'} className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40"><Send size={13} className="inline mr-1"/>Proses Pengeluaran</button></div>
+          {canManage && <MasterDocumentAdmin doc={doc} products={products} onSaved={() => { setPage(1); setRefreshKey(n => n + 1); }}/>}
+          {['DIBATALKAN','DITUTUP'].includes(doc.status) && <p className="mt-3 text-xs text-[#fca5a5]">Alasan: {doc.closureReason || '—'} · {doc.closedBy || '—'}</p>}
+          <div className="flex justify-end mt-4"><button onClick={() => processDocument(doc)} disabled={['SELESAI','DIBATALKAN','DITUTUP'].includes(doc.status)} className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40"><Send size={13} className="inline mr-1"/>Proses Pengeluaran</button></div>
         </div>)}
       </div>
       {read.status === 'ready' && <div className="mt-4 pt-4 border-t border-[#243044] flex flex-wrap items-center justify-between gap-2 text-xs">

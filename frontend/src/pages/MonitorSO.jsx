@@ -3,8 +3,12 @@ import { AlertTriangle, CheckCircle2, ClipboardList, FilePenLine, RefreshCcw, Se
 import api, { apiError } from '../lib/api';
 import { formatNum } from '../mock';
 import { toast } from 'sonner';
+import { useData } from '../context/DataContext';
+import { canonicalRole } from '../lib/permissions';
 
 const statusMeta = {
+  DIBATALKAN: ['Dibatalkan','bg-[#7f1d1d]/35 text-[#fca5a5]'],
+  DITUTUP: ['Sisa Ditutup','bg-[#334155]/30 text-[#cbd5e1]'],
   SELESAI: ['Selesai', 'bg-[#14532d]/25 text-[#86efac] border-[#14532d]'],
   SEBAGIAN: ['Sebagian', 'bg-[#78350f]/30 text-[#fcd34d] border-[#78350f]'],
   DALAM_ANTREAN: ['Dalam Antrean', 'bg-[#1e3a8a]/30 text-[#93c5fd] border-[#1e3a8a]'],
@@ -30,6 +34,8 @@ const fmtDate = (value) => {
 };
 
 const MonitorSO = () => {
+  const { user } = useData();
+  const canManage = canonicalRole(user?.role) === 'Administrator';
   const [data, setData] = useState({ summary: {}, records: [], sourceOutstandingSummary: {}, sourceOutstanding: [] });
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -188,7 +194,7 @@ const MonitorSO = () => {
                       <td className="text-center font-mono text-[#93c5fd]">{formatNum(item.reservedQty)} {item.unit}</td>
                       <td className="text-center font-mono font-bold text-[#fbbf24]">{item.remainingQty === null ? '—' : `${formatNum(item.remainingQty)} ${item.unit}`}</td>
                       <td className="text-center font-mono">{item.outstandingQty === null ? '—' : `${formatNum(item.outstandingQty)} ${item.unit}`}</td>
-                      <td className="text-center">{item.orderedQty === null ? '—' : <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openCorrection(record, item); }} className="inline-flex items-center gap-1 rounded border border-[#7c3aed] px-2 py-1 text-[10px] text-[#d8b4fe] hover:bg-[#7c3aed]/10"><FilePenLine size={11}/> Ubah</button>}</td>
+                      <td className="text-center">{item.orderedQty === null || !canManage || ['DIBATALKAN','DITUTUP'].includes(record.status) ? '—' : <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openCorrection(record, item); }} className="inline-flex items-center gap-1 rounded border border-[#7c3aed] px-2 py-1 text-[10px] text-[#d8b4fe] hover:bg-[#7c3aed]/10"><FilePenLine size={11}/> Ubah</button>}</td>
                     </tr>)}</tbody>
                   </table>
                 </div>
@@ -248,6 +254,8 @@ const MonitorSO = () => {
           <option value="DALAM_ANTREAN">Dalam Antrean</option>
           <option value="SEBAGIAN">Sebagian</option>
           <option value="SELESAI">Selesai</option>
+          <option value="DIBATALKAN">Dibatalkan</option>
+          <option value="DITUTUP">Sisa Ditutup</option>
           <option value="BERMASALAH">Bermasalah</option>
           <option value="PERLU_KUANTUM_SO">Perlu Kuantum SO</option>
           <option value="ARSIP_LEGACY">Arsip Legacy</option>
@@ -285,7 +293,7 @@ const MonitorSO = () => {
                   <td className="text-center font-mono text-[#93c5fd]">{formatNum(item.reservedQty)} {item.unit}</td>
                   <td className="text-center font-mono font-bold text-[#fbbf24]">{item.remainingQty === null ? '—' : `${formatNum(item.remainingQty)} ${item.unit}`}</td>
                   <td className="text-center font-mono">{item.outstandingQty === null ? '—' : `${formatNum(item.outstandingQty)} ${item.unit}`}</td>
-                  <td className="text-center">{item.orderedQty === null ? '—' : <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openCorrection(record, item); }} className="inline-flex items-center gap-1 rounded border border-[#2563eb] px-2 py-1 text-[10px] text-[#93c5fd] hover:bg-[#2563eb]/10"><FilePenLine size={11}/> Ubah</button>}</td>
+                  <td className="text-center">{item.orderedQty === null || !canManage || ['DIBATALKAN','DITUTUP'].includes(record.status) ? '—' : <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); openCorrection(record, item); }} className="inline-flex items-center gap-1 rounded border border-[#2563eb] px-2 py-1 text-[10px] text-[#93c5fd] hover:bg-[#2563eb]/10"><FilePenLine size={11}/> Ubah</button>}</td>
                 </tr>)}</tbody>
               </table>
             </div>
