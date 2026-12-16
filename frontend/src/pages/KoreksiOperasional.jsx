@@ -32,6 +32,7 @@ const KoreksiOperasional = () => {
   const [receiptReason, setReceiptReason] = useState('');
   const [qtyEdit, setQtyEdit] = useState(null);
   const [qtyPreview, setQtyPreview] = useState(null);
+  const [qtyLocations, setQtyLocations] = useState([]);
   const [outboundCorrection, setOutboundCorrection] = useState(null);
   const [receiptPage, setReceiptPage] = useState(1);
   const [outboundPage, setOutboundPage] = useState(1);
@@ -112,7 +113,8 @@ const KoreksiOperasional = () => {
 
   const openQtyEdit = (row, item) => {
     setQtyPreview(null);
-    setQtyEdit({row, item, newQty: String(item.goodQty), reason: '', correctDocumentQty: false});
+    setQtyLocations([]);
+    setQtyEdit({row, item, newQty: String(item.goodQty), reason: '', correctDocumentQty: false, mode: 'normal', sourceMode: 'auto', reductions: {}});
   };
   const runQtyEdit = async (apply = false) => {
     if (!qtyEdit || busy) return;
@@ -122,7 +124,8 @@ const KoreksiOperasional = () => {
     setBusy('qty-edit');
     const endpoint = `/operational-corrections/receipts/${qtyEdit.row.operationId}/quantity`;
     const payload = {transactionId: qtyEdit.item.transactionId, expectedQty: Number(qtyEdit.item.goodQty), newQty,
-      correctDocumentQty: qtyEdit.correctDocumentQty, reason: qtyEdit.reason.trim()};
+      correctDocumentQty: qtyEdit.correctDocumentQty, reason: qtyEdit.reason.trim(), mode: qtyEdit.mode, sourceMode: qtyEdit.sourceMode,
+      reductions: Object.entries(qtyEdit.reductions).filter(([,qty]) => Number(qty)>0).map(([location,qty])=>({location,qty:Number(qty)}))};
     try {
       if (apply) {
         await api.put(endpoint, payload);
@@ -132,6 +135,7 @@ const KoreksiOperasional = () => {
       } else {
         const result = await api.post(endpoint + '/preview', payload);
         setQtyPreview(result.data);
+        setQtyLocations(result.data.locations || []);
       }
     } catch (e) { setQtyPreview(null); toast.error(apiError(e)); }
     finally { setBusy(''); }
@@ -236,12 +240,39 @@ const KoreksiOperasional = () => {
           </label>
           <div className="text-sm">Selisih: {formatNum(Number(qtyEdit.newQty || 0) - Number(qtyEdit.item.goodQty))} {qtyEdit.item.unit} · Kuantum baru: {formatNum(Number(qtyEdit.newQty || 0) * Number(qtyEdit.item.weight || 0))}</div>
           <label className="flex gap-2 text-sm"><input type="checkbox" disabled={Boolean(busy)} checked={qtyEdit.correctDocumentQty} onChange={e => {setQtyEdit({...qtyEdit, correctDocumentQty:e.target.checked});setQtyPreview(null);}}/> Koreksi juga kuantitas dokumen PO/TM apabila seluruh penerimaan berasal dari transaksi ini</label>
+          <label className="block text-sm">Mode koreksi
+            <select disabled={Boolean(busy)} value={qtyEdit.mode} onChange={e=>{setQtyEdit({...qtyEdit,mode:e.target.value,sourceMode:'auto',reductions:{}});setQtyPreview(null);setQtyLocations([]);}} className="block w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg p-3 mt-1">
+              <option value="normal">Normal — tumpukan asal</option><option value="historical">Historis — pilih sumber pengurangan</option>
+            </select>
+          </label>
+          {qtyEdit.mode === 'historical' && <div className="space-y-2">
+            <label className="block text-sm">Sumber pengurangan stok
+              <select disabled={Boolean(busy)} value={qtyEdit.sourceMode} onChange={e=>{setQtyEdit({...qtyEdit,sourceMode:e.target.value});setQtyPreview(null);}} className="block w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg p-3 mt-1">
+                <option value="auto">Otomatis — prioritaskan belum terpetakan</option>
+                <option value="unmapped">Belum ditempatkan saja</option>
+                <option value="origin">Tumpukan asal saja</option>
+                <option value="manual">Pilih satu atau beberapa lokasi</option>
+              </select>
+            </label>
+            <p className="text-xs text-[#fbbf24]">Mode otomatis tidak mengurangi tumpukan fisik tanpa pilihan eksplisit. Konflik lot dan kekurangan stok tetap memblokir penyimpanan.</p>
+            {qtyEdit.sourceMode === 'manual' && (qtyLocations.length ? <div className="max-h-64 overflow-y-auto rounded-lg border border-[#242f3d]">
+              <table className="w-full text-xs"><thead><tr><th className="p-2 text-left">Lokasi</th><th className="p-2 text-right">Tersedia</th><th className="p-2">Pengurangan</th></tr></thead><tbody>
+              {qtyLocations.map(loc=><tr key={loc.location} className="border-t border-[#242f3d]"><td className="p-2">{loc.location === 'UNMAPPED' ? 'Belum ditempatkan' : loc.location}</td><td className="p-2 text-right">{formatNum(loc.available)}</td><td className="p-2"><input disabled={Boolean(busy)} type="number" min="0" max={loc.available} step="any" value={qtyEdit.reductions[loc.location] || ''} onChange={e=>{setQtyEdit({...qtyEdit,reductions:{...qtyEdit.reductions,[loc.location]:e.target.value}});setQtyPreview(null);}} className="w-full min-w-[80px] bg-[#0b0f17] border border-[#242f3d] rounded p-2"/></td></tr>)}
+              </tbody></table></div> : <p className="text-xs">Klik Simulasi untuk memuat daftar lokasi dan saldo tersedia.</p>)}
+          </div>}
           <textarea disabled={Boolean(busy)} rows={3} placeholder="Alasan koreksi wajib" value={qtyEdit.reason} onChange={e=>setQtyEdit({...qtyEdit,reason:e.target.value})} className="w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg p-3"/>
           {qtyPreview && <div className="rounded-lg border border-[#242f3d] p-3 text-sm space-y-2">
             <div className={qtyPreview.allowed ? 'text-green-400' : 'text-amber-400'}>{qtyPreview.allowed ? 'Validasi lolos' : 'Koreksi tidak aman — tidak akan disimpan'}</div>
             <div>Stok produk: {formatNum(qtyPreview.stock)} → {formatNum(qtyPreview.stockAfter)}</div>
             <div>Tumpukan {qtyPreview.stackCode}: {formatNum(qtyPreview.stackQty)} → {formatNum(qtyPreview.stackAfter)}</div>
             <div>Lot telah terpakai: {formatNum(qtyPreview.lotUsed)}</div>
+            {qtyPreview.mode === 'historical' && <>
+              <div>Terpetakan: {formatNum(qtyPreview.allocated)} → {formatNum(qtyPreview.mappedAfter)}</div>
+              <div>Belum terpetakan: {formatNum(qtyPreview.unmappedBefore)} → {formatNum(qtyPreview.unmappedAfter)}</div>
+              {(qtyPreview.reductions || []).map(r=><div key={r.location}>Pengurangan {r.location === 'UNMAPPED' ? 'Belum ditempatkan' : r.location}: {formatNum(r.qty)}</div>)}
+              <div>Sisa koreksi belum dialokasikan: {formatNum(qtyPreview.remainingReduction)}</div>
+              {(qtyPreview.lotConflicts || []).map(c=><details key={c.location} className="border border-[#7c2d12] rounded p-2"><summary className="cursor-pointer text-[#fbbf24]">Rincian konflik lot {c.location}</summary>{c.lots.map(l=><div key={l.id} className="text-xs">{l.sourceRef || l.id}: {formatNum(l.remainingQty)}</div>)}</details>)}
+            </>}
             {(qtyPreview.errors || []).map((message,index)=><div key={index} className="text-amber-400">{message}</div>)}
           </div>}
           <div className="flex flex-wrap justify-end gap-2">
