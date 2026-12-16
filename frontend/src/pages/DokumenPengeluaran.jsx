@@ -11,6 +11,7 @@ import { usePagedRead } from '../lib/usePagedRead';
 import { readConnectorDraft, clearConnectorDraft, prepareConnectorForm } from '../lib/connectorImport';
 import { canonicalRole } from '../lib/permissions';
 import MasterDocumentAdmin from '../components/MasterDocumentAdmin';
+import TMCorrectionOut from '../components/TMCorrectionOut';
 
 const inputCls = 'w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563eb]';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -150,6 +151,7 @@ const DokumenPengeluaran = () => {
       <p className="text-sm text-[#8b93a1] mt-2 max-w-4xl">Daftarkan SO, TM Out, CT, ND, atau Memo sebelum kendaraan dibuat. Dokumen ini membentuk outstanding administratif saja; stok baru terreservasi saat kendaraan/pemuatan dijadwalkan.</p>
     </div>
 
+    {canManage && <TMCorrectionOut products={products}/>}
     {incoming && <section className="card-surface p-4 border border-[#2563eb] space-y-2" aria-label="Draft PEPEG Connector">
       <div className="flex flex-wrap justify-between gap-2 items-center"><div className="font-semibold text-[#93c5fd]">PEPEG Connector · Draft ERP</div><button type="button" disabled={saving} onClick={discardConnector} className="text-xs underline text-[#fca5a5]">Batalkan draft / Input manual</button></div>
       <p className="text-xs">Data dari ERP belum disimpan. Periksa formulir, lalu tekan Simpan Dokumen Outstanding.</p>

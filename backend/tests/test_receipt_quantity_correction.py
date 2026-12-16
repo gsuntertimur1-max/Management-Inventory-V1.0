@@ -52,3 +52,16 @@ def test_historical_reservation_and_unknown_location():
     locations = [{"location":"UNMAPPED","qty":100,"available":50},{"location":"22/B04","qty":10,"available":5}]
     _, errors = plan_reductions(100, "manual", "22/B04", locations, [("UNMAPPED",70),("22/B04",20),("UNKNOWN",10)])
     assert len(errors) == 3
+
+def test_tm_out_capacity_preserves_physical():
+    from backend.tm_correction_out import unmapped_capacity
+    assert unmapped_capacity(210884,183927,0,210884,0) == 26957
+    assert unmapped_capacity(210884,183927,100,210884,100) == 26857
+    assert unmapped_capacity(100,120,0,100,0) == 0
+
+def test_tm_out_internal_number_and_role():
+    from backend.tm_correction_out import correction_number, router
+    from backend.server import require_admin
+    assert correction_number("TM/35170/11/2026/09001","B0010152Z") == "TM-KOREKSI/35170/11/2026/09001/B0010152Z"
+    assert len(router.routes) == 3
+    assert all(any(d.call is require_admin for d in route.dependant.dependencies) for route in router.routes)
