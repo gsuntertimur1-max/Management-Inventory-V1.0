@@ -1,3 +1,14 @@
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
+os.environ.setdefault("DB_NAME", "management_inventory_test")
+os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret")
+
 from backend.correction_quantity import check_delta
 
 def test_simple_reduction():
@@ -13,3 +24,11 @@ def test_reservation_protected():
 
 def test_same_qty_rejected():
     assert check_delta(100, 100, 100, 100, 100, 100, 100)
+
+
+def test_routes_require_superadmin():
+    from backend.correction_quantity import router
+    from backend.server import require_admin
+    routes = [r for r in router.routes if "/quantity" in r.path]
+    assert len(routes) == 2
+    assert all(any(d.call is require_admin for d in r.dependant.dependencies) for r in routes)

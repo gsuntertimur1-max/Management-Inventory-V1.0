@@ -291,7 +291,7 @@ const KoreksiOperasional = () => {
         </div>
       </div>}
 
-      {outboundCorrection && <div className="card-surface p-5 border border-[#1d4ed8]">
+      {tab === 'outbound' && outboundCorrection && <div className="card-surface p-5 border border-[#1d4ed8]">
         <h2 className="font-display text-xl font-bold">Koreksi Metadata Pengeluaran</h2>
         <p className="text-sm text-[#8b93a1] mt-1">Tidak mengubah kuantum, produk, tumpukan, atau dokumen sumber. Perubahan akan diterapkan ke Pengeluaran, Surat Jalan, dan transaksi keluar.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4"><input value={outboundCorrection.party} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, party: e.target.value })} placeholder="Penerima barang" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.polisi} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, polisi: e.target.value })} placeholder="Nomor polisi" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.pengambil} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, pengambil: e.target.value })} placeholder="Sopir / pengambil" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.keterangan} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, keterangan: e.target.value })} placeholder="Keterangan dokumen" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /></div>
