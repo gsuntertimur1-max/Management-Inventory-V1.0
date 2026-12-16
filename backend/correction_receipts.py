@@ -147,6 +147,7 @@ def receipt_summary(
             "goodQty": good,
             "damagedQty": damaged,
             "unit": row.get("unit", ""),
+            "weight": float(row.get("weight", 0) or 0),
             "channel": row.get("channel", "KOM"),
             "stackCode": stack_code,
             "receiptLocation": row.get("receipt_location") or stack_code or row.get("damaged_location", ""),
