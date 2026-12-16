@@ -128,6 +128,8 @@ def receipt_summary(
         correctable, reason = False, "Penerimaan sudah dibatalkan melalui koreksi."
     elif any(flags):
         correctable, reason = False, "Riwayat penerimaan terkoreksi sebagian; periksa audit trail."
+    elif any(row.get("tm_correction_in_id") or row.get("tm_correction_out_id") for row in rows):
+        correctable, reason = False, "Penerimaan telah memiliki TM Koreksi IN/OUT."
     elif operation_id in linked_return_operations:
         correctable, reason = False, "Barang rusak dari penerimaan ini sudah memiliki Retur Pemasok."
 

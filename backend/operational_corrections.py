@@ -16,3 +16,6 @@ router.include_router(outbound_correction_router)
 router.include_router(quantity_correction_router)
 
 router.include_router(tm_correction_out_router)
+
+from backend.tm_correction_in import router as tm_correction_in_router
+router.include_router(tm_correction_in_router)

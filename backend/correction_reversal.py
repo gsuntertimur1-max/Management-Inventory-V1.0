@@ -40,8 +40,8 @@ async def void_receipt_operation(operation_id: str, body: CorrectionReasonInput,
         rows = await receipt_rows(operation_id)
         if not rows:
             raise HTTPException(status_code=404, detail="Operasi penerimaan tidak ditemukan")
-        if any(row.get("tm_correction_out_id") for row in rows):
-            raise HTTPException(409, "Penerimaan memiliki TM Koreksi OUT. Pembatalan ganda tidak diizinkan.")
+        if any(row.get("tm_correction_out_id") or row.get("tm_correction_in_id") for row in rows):
+            raise HTTPException(409, "Penerimaan memiliki TM Koreksi IN/OUT. Pembatalan ganda tidak diizinkan.")
         if any(bool(row.get("voided")) for row in rows):
             raise HTTPException(status_code=409, detail="Penerimaan ini sudah pernah dikoreksi")
         if await db.supplier_returns.find_one({"source_damage_operation_id": operation_id}, {"_id": 1}):
