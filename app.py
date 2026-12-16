@@ -176,6 +176,11 @@ async def hardened_lifespan(application):
             await import_requested_so()
         except Exception:
             logging.getLogger(__name__).exception('Historical SO import 20261216 aborted; no partial write committed')
+        try:
+            from backend.historical_sphp_import_20261216 import import_requested_sphp
+            await import_requested_sphp()
+        except Exception:
+            logging.getLogger(__name__).exception('Historical SPHP Thailand import aborted; no partial write committed')
         yield
 
 
