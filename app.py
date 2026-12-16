@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 
 from fastapi.responses import FileResponse
@@ -169,6 +170,12 @@ async def hardened_lifespan(application):
         await ensure_consignment_document_indexes()
         await ensure_consignment_location_codes()
         await ensure_move_in_indexes()
+        # One-time explicitly requested production import. On conflict, abort all writes and keep app available.
+        try:
+            from backend.historical_so_import_20261216 import import_requested_so
+            await import_requested_so()
+        except Exception:
+            logging.getLogger(__name__).exception('Historical SO import 20261216 aborted; no partial write committed')
         yield
 
 
