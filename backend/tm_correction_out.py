@@ -70,7 +70,7 @@ async def get_plan(body, session=None):
         errors.append("Saldo beberapa saluran belum direkonsiliasi; koreksi otomatis diblokir.")
     if body.qty > available+EPS:
         errors.append(f"Kuantitas melebihi stok belum terpetakan yang aman dikoreksi ({available:g}).")
-    if row.get("tm_correction_out_id") or row.get("quantity_correction_history"):
+    if row.get("tm_correction_out_id") or row.get("tm_correction_in_id") or row.get("quantity_correction_history"):
         errors.append("TM penerimaan ini sudah memiliki koreksi kuantitas. Cegah koreksi ganda.")
     number = correction_number(source, product.get("sku",""))
     if await db.tm_correction_out.find_one({"_id": number}, {"_id": 1}, **opts):
