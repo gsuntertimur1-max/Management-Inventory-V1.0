@@ -7,6 +7,7 @@ import { useData } from '../context/DataContext';
 import { formatNum, formatRp } from '../mock';
 import { stackCodes } from '../lib/warehouses';
 import PaginationControls from '../components/PaginationControls';
+import TMCorrectionIn from '../components/TMCorrectionIn';
 
 const displayTime = (value) => value
   ? new Date(value).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium', timeStyle: 'short' })
@@ -492,6 +493,8 @@ const Penerimaan = () => {
       <div className="card-surface p-4"><div className="text-xs text-[#8b93a1]">Sedang Bongkar</div><div className="font-display text-2xl font-bold mt-1 text-[#60a5fa]">{active.filter((x) => x.status === 'Sedang Bongkar').length}</div></div>
       <div className="card-surface p-4"><div className="text-xs text-[#8b93a1]">Selesai</div><div className="font-display text-2xl font-bold mt-1 text-[#22c55e]">{completedTotal}</div></div>
     </div>
+
+    {['administrator','superadmin'].includes(String(user?.role || '').trim().toLowerCase()) && <TMCorrectionIn stacks={STACKS} onSaved={()=>Promise.all([loadAll(),refreshInboundPage()])}/>}
 
     {loading ? <div className="card-surface p-10 text-center text-[#8b93a1]">Memuat kendaraan...</div> : <>
       <section><div className="flex items-center gap-2 mb-3"><Clock3 size={17}/><h2 className="font-display text-xl font-bold">Kendaraan Aktif</h2></div><div className="space-y-3">{active.length ? active.map(renderLoad) : <div className="card-surface p-8 text-center text-[#6b7688]">Tidak ada kendaraan menunggu bongkar.</div>}</div></section>

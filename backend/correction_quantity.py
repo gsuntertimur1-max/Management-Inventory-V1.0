@@ -103,8 +103,8 @@ async def plan(operation_id, body, session=None):
     delta = new - old
     errors = []
     good, damaged = txn_quantities(row)
-    if row.get("tm_correction_out_id"):
-        errors.append("Penerimaan sudah dikoreksi melalui TM Koreksi OUT. Koreksi ganda tidak diizinkan.")
+    if row.get("tm_correction_out_id") or row.get("tm_correction_in_id"):
+        errors.append("Penerimaan sudah dikoreksi melalui TM Koreksi IN/OUT. Koreksi ganda tidak diizinkan.")
     if len(rows) != 1 or any(x.get("voided") for x in rows) or damaged > EPS or not same(good, old):
         errors.append("Versi ini hanya mendukung satu baris penerimaan Baik aktif tanpa pemisahan rusak.")
     if any(n(row.get(k)) > EPS for k in ("short_bag_count", "damaged_package_count", "shortage_claim_weight_kg")) or row.get("weighing_form"):
