@@ -48,11 +48,11 @@ async def import_requested_so():
     async with operation_guard(lock_keys(product_lock_keys([PID]),document_lock_keys(refs))):
         if await db.migration_markers.find_one({"_id":MARKER}):
             return
-        if await _reserved_qty(PID,"BAIK") > 1e-7:
-            raise RuntimeError("Reservasi produk aktif; impor dihentikan tanpa perubahan")
+        reserved_product = await _reserved_qty(PID,"BAIK")
+        reserved_channel = await _reserved_qty(PID,"BAIK",channel="PSO")
         reserved, free = await available_stack_qty(PID,STACK,9616)
-        if reserved > 1e-7 or free < TOTAL:
-            raise RuntimeError("Reservasi tumpukan aktif; impor dihentikan")
+        if free < TOTAL:
+            raise RuntimeError(f"Stok bebas tumpukan {free:g} tidak mencukupi; impor dihentikan")
         async with await db.client.start_session() as session:
             async with session.start_transaction():
                 opts = {"session":session}
@@ -62,6 +62,8 @@ async def import_requested_so():
                 alloc = await db.stack_allocations.find_one({"productId":PID,"stackCode":STACK},{"_id":0},**opts)
                 if not product or not alloc or product.get("stock")!=181643 or (product.get("channelStock") or {}).get("PSO",{}).get("stock")!=181643 or alloc.get("primaryQty")!=9616:
                     raise RuntimeError("Saldo berbeda dari snapshot yang disetujui; impor dihentikan tanpa perubahan")
+                if product["stock"]-TOTAL < reserved_product or product["channelStock"]["PSO"]["stock"]-TOTAL < reserved_channel:
+                    raise RuntimeError("Saldo setelah impor tidak mencukupi reservasi produk/saluran")
                 if product.get("unit")!="Pack" or product.get("weight")!=10 or alloc.get("secondaryQty")!=1:
                     raise RuntimeError("Master satuan berubah")
                 if await db.stack_lots.find_one({"productId":PID,"stackCode":STACK,"remainingQty":{"$gt":0},"status":{"$ne":"DIBATALKAN"}},**opts):
