@@ -142,11 +142,12 @@ async def plan(operation_id, body, session=None):
     channel_reserved = await _reserved_qty(pid, "BAIK", channel=channel)
     stack_reserved = await reserved_stack_qty(pid, stack_code) if stack_code else 0
     locations = []
+    lot_usage = []
     selected = {}
     allocation_by_code = {str(x.get("stackCode") or ""): x for x in allocations}
     unmapped = stock - allocated
     # Unmapped reservations are conservatively bounded by total reserved stock.
-    unmapped_available = max(0.0, min(unmapped, stock-reserved))
+    unmapped_available = max(0.0, unmapped-reserved)
     locations.append({"location": UNMAPPED, "qty": max(unmapped, 0), "available": unmapped_available})
     if body.mode == "historical":
         if delta >= -EPS:
@@ -178,7 +179,17 @@ async def plan(operation_id, body, session=None):
             original, remaining = n(lot.get("originalQty")), n(lot.get("remainingQty"))
             if not same(original, old) or remaining < -EPS or remaining > original+EPS:
                 errors.append("Saldo lot asal tidak konsisten; rekonsiliasi lot diperlukan.")
+            if str(lot.get("status") or "").upper() == "DIBATALKAN":
+                errors.append("Lot asal sudah dibatalkan.")
             if remaining+delta < -EPS:
+                movements = await db.stack_lot_movements.find({"lotId": lot["id"], "movementType": "OUTBOUND_FEFO", "qty": {"$lt": 0}},
+                    {"_id": 0, "sourceDocument": 1, "qty": 1}, **opts).to_list(10001)
+                by_document = defaultdict(float)
+                for movement in movements:
+                    by_document[str(movement.get("sourceDocument") or "Tanpa referensi").strip().rstrip(".")] += -n(movement.get("qty"))
+                lot_usage = [{"document": doc, "qty": qty} for doc, qty in sorted(by_document.items())]
+                if len(movements) >= 10001:
+                    errors.append("Daftar penggunaan lot terlalu besar untuk ditampilkan lengkap.")
                 errors.append(f"Lot telah digunakan {original-remaining:g}, melebihi kuantitas baru {new:g}. Telusuri dokumen pengeluaran dan sumber lot pengganti; sistem tidak mengubah atribusi lot secara otomatis.")
         # Validate the post-correction lot balance for the original stack and every
         # selected mapped stack. Never silently remove unrelated lots.
@@ -250,7 +261,7 @@ async def plan(operation_id, body, session=None):
         "locations": locations, "reductions": [{"location": c, "qty": q} for c,q in selected.items()],
         "remainingReduction": max(-delta, 0)-sum(selected.values()) if body.mode == "historical" else 0,
         "unmappedBefore": unmapped, "unmappedAfter": stock+delta-mapped_after,
-        "mappedAfter": mapped_after, "lotConflicts": lot_conflicts, "errors": errors, "oldQty": old, "newQty": new, "delta": delta,
+        "mappedAfter": mapped_after, "lotConflicts": lot_conflicts, "lotUsage": lot_usage, "errors": errors, "oldQty": old, "newQty": new, "delta": delta,
         "weight": n(row.get("weight")), "unit": row.get("unit"), "stock": stock, "stockAfter": stock+delta,
         "allocated": allocated, "stackCode": stack_code, "stackQty": stack, "stackAfter": stack-selected.get(stack_code,0) if body.mode == "historical" else stack+delta,
         "lotOriginal": n((lot or {}).get("originalQty")), "lotRemaining": n((lot or {}).get("remainingQty")),

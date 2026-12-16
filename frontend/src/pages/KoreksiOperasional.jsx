@@ -230,8 +230,8 @@ const KoreksiOperasional = () => {
         </div>
       )}
 
-      {qtyEdit && <div className="fixed inset-0 z-[120] bg-black/75 overflow-y-auto flex items-start sm:items-center justify-center p-4">
-        <div className="card-surface w-full max-w-2xl p-5 space-y-4 border border-[#2563eb]">
+      {qtyEdit && <div className="fixed inset-0 z-[120] bg-black/75 overflow-y-auto flex items-start justify-center p-4">
+        <div className="card-surface w-full max-w-2xl p-5 space-y-4 border border-[#2563eb] my-2">
           <h2 className="text-xl font-bold">Edit Kuantitas Penerimaan</h2>
           <div className="text-sm">{qtyEdit.row.ref} · {qtyEdit.item.sku} · {displayDate(qtyEdit.row.time)}</div>
           <div className="text-sm">Sebelumnya: {formatNum(Number(qtyEdit.item.goodQty))} {qtyEdit.item.unit}</div>
@@ -271,6 +271,7 @@ const KoreksiOperasional = () => {
               <div>Belum terpetakan: {formatNum(qtyPreview.unmappedBefore)} → {formatNum(qtyPreview.unmappedAfter)}</div>
               {(qtyPreview.reductions || []).map(r=><div key={r.location}>Pengurangan {r.location === 'UNMAPPED' ? 'Belum ditempatkan' : r.location}: {formatNum(r.qty)}</div>)}
               <div>Sisa koreksi belum dialokasikan: {formatNum(qtyPreview.remainingReduction)}</div>
+              {!!qtyPreview.lotUsage?.length && <details className="border border-[#7c2d12] rounded p-2"><summary className="cursor-pointer text-[#fbbf24]">Dokumen pengeluaran yang memakai lot asal</summary>{qtyPreview.lotUsage.map(l=><div key={l.document} className="text-xs">{l.document}: {formatNum(l.qty)}</div>)}</details>}
               {(qtyPreview.lotConflicts || []).map(c=><details key={c.location} className="border border-[#7c2d12] rounded p-2"><summary className="cursor-pointer text-[#fbbf24]">Rincian konflik lot {c.location}</summary>{c.lots.map(l=><div key={l.id} className="text-xs">{l.sourceRef || l.id}: {formatNum(l.remainingQty)}</div>)}</details>)}
             </>}
             {(qtyPreview.errors || []).map((message,index)=><div key={index} className="text-amber-400">{message}</div>)}
