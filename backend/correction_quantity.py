@@ -1,5 +1,6 @@
 """Atomic, guarded quantity correction for simple completed good receipts."""
-from math import isfinite
+from typing import Literal
+from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from backend.server import db, require_admin, new_id, now_iso, normalize_channel
@@ -13,11 +14,22 @@ router = APIRouter(prefix="/api")
 EPS = 1e-7
 
 
+UNMAPPED = "UNMAPPED"
+
+
+class LocationReduction(BaseModel):
+    location: str = Field(min_length=1, max_length=80)
+    qty: float = Field(gt=0, allow_inf_nan=False)
+
+
 class QtyCorrection(BaseModel):
     transactionId: str = Field(min_length=1)
     expectedQty: float = Field(gt=0, allow_inf_nan=False)
     newQty: float = Field(gt=0, allow_inf_nan=False)
     correctDocumentQty: bool = False
+    mode: Literal["normal", "historical"] = "normal"
+    sourceMode: Literal["auto", "unmapped", "origin", "manual"] = "auto"
+    reductions: list[LocationReduction] = Field(default_factory=list, max_length=200)
     reason: str = Field(default="", max_length=500)
 
 
@@ -52,6 +64,30 @@ def check_delta(old, new, stock, allocated, stack, lot_original, lot_remaining,
     if lot_remaining + delta > stack + delta + EPS:
         errors.append("Saldo lot melebihi tumpukan fisik; rekonsiliasi lot diperlukan.")
     return errors
+
+
+def plan_reductions(required, source_mode, origin, locations, requested):
+    """Allocate only explicitly selected physical locations. Auto never drains mapped stock."""
+    errors = []
+    candidates = {x["location"]: x for x in locations}
+    selected = defaultdict(float)
+    if source_mode in ("auto", "unmapped"):
+        selected[UNMAPPED] = min(required, n(candidates[UNMAPPED]["available"]))
+    elif source_mode == "origin":
+        selected[origin] = required
+    else:
+        for loc, qty in requested:
+            selected[loc] += qty
+    selected = {loc: qty for loc, qty in selected.items() if qty > EPS}
+    for loc, qty in selected.items():
+        if loc not in candidates:
+            errors.append(f"Lokasi {loc} tidak ditemukan untuk produk ini.")
+        elif qty > n(candidates[loc]["available"]) + EPS:
+            errors.append(f"Lokasi {loc}: pengurangan {qty:g} melebihi stok tersedia {candidates[loc]['available']:g}.")
+    total = sum(selected.values())
+    if not same(total, required):
+        errors.append(f"Alokasi pengurangan belum sesuai: diperlukan {required:g}, dipilih {total:g}, sisa {required-total:g}.")
+    return selected, errors
 
 
 async def plan(operation_id, body, session=None):
@@ -98,22 +134,97 @@ async def plan(operation_id, body, session=None):
         errors.append("Lot asal tidak ditemukan atau sudah berpindah.")
     stock = n(product.get("stock"))
     stack = n((allocation or {}).get("primaryQty"))
-    allocations = await db.stack_allocations.find({"productId": pid}, {"_id": 0, "primaryQty": 1}, **opts).to_list(10001)
+    allocations = await db.stack_allocations.find({"productId": pid}, {"_id": 0}, **opts).to_list(10001)
     allocated = sum(n(x.get("primaryQty")) for x in allocations)
     if len(allocations) >= 10001:
         errors.append("Terlalu banyak alokasi untuk dikoreksi otomatis.")
     reserved = await _reserved_qty(pid, "BAIK")
     channel_reserved = await _reserved_qty(pid, "BAIK", channel=channel)
     stack_reserved = await reserved_stack_qty(pid, stack_code) if stack_code else 0
-    if lot and allocation:
-        errors.extend(check_delta(old, new, stock, allocated, stack, n(lot.get("originalQty")),
-            n(lot.get("remainingQty")), reserved, stack_reserved, n((bucket or {}).get("stock")), channel_reserved))
-        stack_lots = await db.stack_lots.find({"productId": pid, "stackCode": stack_code, "remainingQty": {"$gt": 0}},
-            {"_id": 0, "remainingQty": 1}, **opts).to_list(10001)
-        if len(stack_lots) >= 10001 or sum(n(x.get("remainingQty")) for x in stack_lots) > stack + EPS:
-            errors.append("Jumlah lot pada tumpukan melebihi stok peta tumpukan; rekonsiliasi fisik diperlukan.")
-    if n((allocation or {}).get("secondaryQty")) <= 0:
-        errors.append("Kemasan sekunder tumpukan belum diatur.")
+    locations = []
+    lot_usage = []
+    selected = {}
+    allocation_by_code = {str(x.get("stackCode") or ""): x for x in allocations}
+    unmapped = stock - allocated
+    # Unmapped reservations are conservatively bounded by total reserved stock.
+    unmapped_available = max(0.0, unmapped-reserved)
+    locations.append({"location": UNMAPPED, "qty": max(unmapped, 0), "available": unmapped_available})
+    if body.mode == "historical":
+        if delta >= -EPS:
+            errors.append("Mode historis sumber pengurangan hanya untuk pengurangan; gunakan Koreksi Normal untuk penambahan.")
+        if unmapped < -EPS:
+            errors.append("Peta tumpukan sudah melebihi stok produk.")
+        if len(allocation_by_code) != len(allocations):
+            errors.append("Terdapat alokasi lokasi ganda; rekonsiliasi diperlukan.")
+        # Existing physical allocations do not have channel-specific quantities.
+        # Do not infer which channel an alternate allocation belongs to.
+        if any(n(v.get("stock")) > EPS for k, v in (product.get("channelStock") or {}).items() if k != channel):
+            errors.append("Stok terdiri dari beberapa saluran; sumber pengurangan historis perlu rekonsiliasi saluran.")
+        if not same(stock, (bucket or {}).get("stock")):
+            errors.append("Saldo stok saluran tidak sama dengan stok produk.")
+        # Reserve by location; global product/channel reservation checks remain mandatory.
+        for code, alloc in sorted(allocation_by_code.items()):
+            qty = n(alloc.get("primaryQty"))
+            held = await reserved_stack_qty(pid, code)
+            locations.append({"location": code, "qty": qty, "available": max(qty-held, 0)})
+        selected, selection_errors = plan_reductions(max(-delta, 0), body.sourceMode, stack_code, locations,
+            [(x.location.strip().upper(), x.qty) for x in body.reductions])
+        errors.extend(selection_errors)
+        if stock+delta < reserved-EPS or n((bucket or {}).get("stock"))+delta < channel_reserved-EPS:
+            errors.append("Stok produk/saluran tidak cukup setelah reservasi.")
+        mapped_reduction = sum(q for code,q in selected.items() if code != UNMAPPED)
+        if allocated-mapped_reduction > stock+delta+EPS:
+            errors.append("Stok setelah koreksi lebih kecil daripada peta tumpukan. Selesaikan transaksi penerimaan/pengeluaran/retur terkait terlebih dahulu.")
+        if lot:
+            original, remaining = n(lot.get("originalQty")), n(lot.get("remainingQty"))
+            if not same(original, old) or remaining < -EPS or remaining > original+EPS:
+                errors.append("Saldo lot asal tidak konsisten; rekonsiliasi lot diperlukan.")
+            if str(lot.get("status") or "").upper() == "DIBATALKAN":
+                errors.append("Lot asal sudah dibatalkan.")
+            if remaining+delta < -EPS:
+                movements = await db.stack_lot_movements.find({"lotId": lot["id"], "movementType": "OUTBOUND_FEFO", "qty": {"$lt": 0}},
+                    {"_id": 0, "sourceDocument": 1, "qty": 1}, **opts).to_list(10001)
+                by_document = defaultdict(float)
+                for movement in movements:
+                    by_document[str(movement.get("sourceDocument") or "Tanpa referensi").strip().rstrip(".")] += -n(movement.get("qty"))
+                lot_usage = [{"document": doc, "qty": qty} for doc, qty in sorted(by_document.items())]
+                if len(movements) >= 10001:
+                    errors.append("Daftar penggunaan lot terlalu besar untuk ditampilkan lengkap.")
+                errors.append(f"Lot telah digunakan {original-remaining:g}, melebihi kuantitas baru {new:g}. Telusuri dokumen pengeluaran dan sumber lot pengganti; sistem tidak mengubah atribusi lot secara otomatis.")
+        # Validate the post-correction lot balance for the original stack and every
+        # selected mapped stack. Never silently remove unrelated lots.
+        affected = {stack_code} | {c for c in selected if c != UNMAPPED}
+        lot_conflicts = []
+        for code in sorted(affected):
+            if not code:
+                continue
+            physical_after = n((allocation_by_code.get(code) or {}).get("primaryQty"))-selected.get(code,0)
+            tracked_rows = await db.stack_lots.find({"productId": pid, "stackCode": code, "remainingQty": {"$gt": 0},
+                "status": {"$ne": "DIBATALKAN"}}, {"_id": 0, "remainingQty": 1, "sourceRef": 1, "id": 1}, **opts).to_list(10001)
+            tracked = sum(n(x.get("remainingQty")) for x in tracked_rows)
+            correction = delta if code == stack_code and lot else 0
+            if code == stack_code and lot:
+                # Display the lowest possible nonnegative remaining quantity even
+                # if consumed-lot validation has already blocked the request.
+                correction = max(delta, -n(lot.get("remainingQty")))
+            after = tracked+correction
+            if len(tracked_rows) >= 10001 or after > physical_after+EPS:
+                errors.append(f"Lot {code} setelah koreksi masih {after:g}, melebihi stok peta {physical_after:g}. Rekonsiliasi lot diperlukan.")
+                lot_conflicts.append({"location": code, "trackedBefore": tracked, "trackedAfter": after,
+                    "physicalAfter": physical_after, "lots": tracked_rows[:100]})
+            if code in selected and n((allocation_by_code.get(code) or {}).get("secondaryQty")) <= 0:
+                errors.append(f"Kemasan sekunder lokasi {code} belum diatur.")
+    else:
+        lot_conflicts = []
+        if lot and allocation:
+            errors.extend(check_delta(old, new, stock, allocated, stack, n(lot.get("originalQty")),
+                n(lot.get("remainingQty")), reserved, stack_reserved, n((bucket or {}).get("stock")), channel_reserved))
+            stack_lots = await db.stack_lots.find({"productId": pid, "stackCode": stack_code, "remainingQty": {"$gt": 0}},
+                {"_id": 0, "remainingQty": 1}, **opts).to_list(10001)
+            if len(stack_lots) >= 10001 or sum(n(x.get("remainingQty")) for x in stack_lots) > stack + EPS:
+                errors.append("Jumlah lot pada tumpukan melebihi stok peta tumpukan; rekonsiliasi fisik diperlukan.")
+        if n((allocation or {}).get("secondaryQty")) <= 0:
+            errors.append("Kemasan sekunder tumpukan belum diatur.")
     po = await db.purchase_orders.find_one({"id": row.get("po_id")}, {"_id": 0}, **opts) if row.get("po_id") else None
     if not po:
         errors.append("Dokumen PO/TM sumber tidak ditemukan.")
@@ -144,12 +255,18 @@ async def plan(operation_id, body, session=None):
         actual = load["actualItems"][0] if len(load.get("actualItems") or []) == 1 else {}
         if actual.get("productId") != pid or not same(actual.get("actualQty"), old) or not same(actual.get("goodQty"), old) or n(actual.get("damagedQty")) > EPS or n(actual.get("overtimeQty")) > EPS:
             errors.append("Rincian kendaraan berbeda dari penerimaan atau memiliki lembur.")
-    preview = {"allowed": not errors, "errors": errors, "oldQty": old, "newQty": new, "delta": delta,
+    mapped_reduction = sum(q for code,q in selected.items() if code != UNMAPPED) if body.mode == "historical" else -delta
+    mapped_after = allocated-mapped_reduction
+    preview = {"allowed": not errors, "mode": body.mode, "sourceMode": body.sourceMode,
+        "locations": locations, "reductions": [{"location": c, "qty": q} for c,q in selected.items()],
+        "remainingReduction": max(-delta, 0)-sum(selected.values()) if body.mode == "historical" else 0,
+        "unmappedBefore": unmapped, "unmappedAfter": stock+delta-mapped_after,
+        "mappedAfter": mapped_after, "lotConflicts": lot_conflicts, "lotUsage": lot_usage, "errors": errors, "oldQty": old, "newQty": new, "delta": delta,
         "weight": n(row.get("weight")), "unit": row.get("unit"), "stock": stock, "stockAfter": stock+delta,
-        "allocated": allocated, "stackCode": stack_code, "stackQty": stack, "stackAfter": stack+delta,
+        "allocated": allocated, "stackCode": stack_code, "stackQty": stack, "stackAfter": stack-selected.get(stack_code,0) if body.mode == "historical" else stack+delta,
         "lotOriginal": n((lot or {}).get("originalQty")), "lotRemaining": n((lot or {}).get("remainingQty")),
         "lotUsed": n((lot or {}).get("originalQty"))-n((lot or {}).get("remainingQty"))}
-    return preview, row, product, allocation, lot, po, items, load, channel
+    return preview, row, product, allocation, lot, po, items, load, channel, allocation_by_code
 
 
 @router.post("/operational-corrections/receipts/{operation_id}/quantity/preview")
@@ -169,7 +286,7 @@ async def correct_quantity(operation_id: str, body: QtyCorrection, user: dict = 
     async with operation_guard(keys):
         async with await db.client.start_session() as session:
             async with session.start_transaction():
-                preview, row, product, allocation, lot, po, items, load, channel = await plan(operation_id, body, session)
+                preview, row, product, allocation, lot, po, items, load, channel, allocation_by_code = await plan(operation_id, body, session)
                 if not preview["allowed"]:
                     raise HTTPException(409, " | ".join(preview["errors"]))
                 old, new, delta = preview["oldQty"], body.newQty, preview["delta"]
@@ -178,21 +295,26 @@ async def correct_quantity(operation_id: str, body: QtyCorrection, user: dict = 
                 cid = new_id()
                 event = {"id": cid, "time": time, "by": actor, "reason": body.reason.strip(),
                          "beforeQty": old, "afterQty": new, "delta": delta,
-                         "documentQtyCorrected": body.correctDocumentQty}
+                         "documentQtyCorrected": body.correctDocumentQty, "mode": body.mode,
+                         "sourceMode": body.sourceMode, "reductions": preview["reductions"]}
                 opts = {"session": session}
                 # All writes share one MongoDB transaction; a failed write aborts everything.
                 await db.products.update_one({"id": product["id"]}, {"$inc": {"stock": delta, f"channelStock.{channel}.stock": delta}}, **opts)
-                remaining = preview["stackAfter"]
-                per = n(allocation["secondaryQty"])
-                patch = {"primaryQty": remaining, "secondaryCount": int(remaining // per),
-                    "primaryRemainder": remaining % per, "length": 0, "width": 0, "height": 0,
-                    "arrangements": [], "extraPrimary": 0, "extraSecondary": 0, "arrangementAdjusted": True, "updatedAt": time}
-                if remaining <= EPS:
-                    await db.stack_allocations.delete_one({"id": allocation["id"]}, **opts)
-                else:
-                    await db.stack_allocations.update_one({"id": allocation["id"]}, {"$set": patch}, **opts)
-                await db.stack_history.insert_one({"id": new_id(), "time": time, "action": "KOREKSI_KUANTITAS_PENERIMAAN",
-                    "operator": actor, "stackCode": allocation["stackCode"], "allocation": {**allocation, **patch}, "correction": event}, **opts)
+                affected_changes = ({x["location"]: -x["qty"] for x in preview["reductions"] if x["location"] != UNMAPPED}
+                    if body.mode == "historical" else {allocation["stackCode"]: delta})
+                for code, change in affected_changes.items():
+                    target = allocation_by_code[code]
+                    remaining = n(target["primaryQty"])+change
+                    per = n(target["secondaryQty"])
+                    patch = {"primaryQty": remaining, "secondaryCount": int(remaining // per),
+                        "primaryRemainder": remaining % per, "length": 0, "width": 0, "height": 0,
+                        "arrangements": [], "extraPrimary": 0, "extraSecondary": 0, "arrangementAdjusted": True, "updatedAt": time}
+                    if remaining <= EPS:
+                        await db.stack_allocations.delete_one({"id": target["id"]}, **opts)
+                    else:
+                        await db.stack_allocations.update_one({"id": target["id"]}, {"$set": patch}, **opts)
+                    await db.stack_history.insert_one({"id": new_id(), "time": time, "action": "KOREKSI_KUANTITAS_PENERIMAAN",
+                        "operator": actor, "stackCode": code, "allocation": {**target, **patch}, "correction": event}, **opts)
                 lot_remaining = max(n(lot["remainingQty"]) + delta, 0)
                 await db.stack_lots.update_one({"id": lot["id"]}, {"$set": {"originalQty": new, "remainingQty": lot_remaining,
                     "status": "AKTIF" if lot_remaining > EPS else "HABIS", "updatedAt": time}, "$push": {"quantityCorrectionHistory": event}}, **opts)
@@ -224,5 +346,5 @@ async def correct_quantity(operation_id: str, body: QtyCorrection, user: dict = 
                 # The original receipt date and number stay intact; do not add another stock transaction.
                 await db.receipt_quantity_audit.insert_one({**event, "operationId": operation_id,
                     "transactionId": row["id"], "ref": row.get("ref"), "sku": row.get("sku"),
-                    "before": {"transaction": row, "product": product, "allocation": allocation, "lot": lot, "po": po, "load": load}}, **opts)
+                    "before": {"transaction": row, "product": product, "allocation": allocation, "affectedAllocations": [allocation_by_code[c] for c in affected_changes], "lot": lot, "po": po, "load": load}}, **opts)
     return {"correctionId": cid, **preview}
