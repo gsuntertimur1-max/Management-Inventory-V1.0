@@ -30,6 +30,8 @@ const KoreksiOperasional = () => {
   const [outbound, setOutbound] = useState([]);
   const [receiptCorrection, setReceiptCorrection] = useState(null);
   const [receiptReason, setReceiptReason] = useState('');
+  const [qtyEdit, setQtyEdit] = useState(null);
+  const [qtyPreview, setQtyPreview] = useState(null);
   const [outboundCorrection, setOutboundCorrection] = useState(null);
   const [receiptPage, setReceiptPage] = useState(1);
   const [outboundPage, setOutboundPage] = useState(1);
@@ -108,6 +110,33 @@ const KoreksiOperasional = () => {
     }
   };
 
+  const openQtyEdit = (row, item) => {
+    setQtyPreview(null);
+    setQtyEdit({row, item, newQty: String(item.goodQty), reason: '', correctDocumentQty: false});
+  };
+  const runQtyEdit = async (apply = false) => {
+    if (!qtyEdit || busy) return;
+    const newQty = Number(qtyEdit.newQty);
+    if (!Number.isFinite(newQty) || newQty <= 0) return toast.error('Isi kuantitas yang valid');
+    if (apply && (!qtyPreview?.allowed || qtyEdit.reason.trim().length < 3)) return toast.error('Periksa simulasi dan isi alasan');
+    setBusy('qty-edit');
+    const endpoint = `/operational-corrections/receipts/${qtyEdit.row.operationId}/quantity`;
+    const payload = {transactionId: qtyEdit.item.transactionId, expectedQty: Number(qtyEdit.item.goodQty), newQty,
+      correctDocumentQty: qtyEdit.correctDocumentQty, reason: qtyEdit.reason.trim()};
+    try {
+      if (apply) {
+        await api.put(endpoint, payload);
+        toast.success('Kuantitas penerimaan telah dikoreksi');
+        setQtyEdit(null); setQtyPreview(null);
+        await Promise.all([loadCorrections(), fetchAll()]);
+      } else {
+        const result = await api.post(endpoint + '/preview', payload);
+        setQtyPreview(result.data);
+      }
+    } catch (e) { setQtyPreview(null); toast.error(apiError(e)); }
+    finally { setBusy(''); }
+  };
+
   const submitOutboundCorrection = async () => {
     if (!outboundCorrection || busy) return;
     if (outboundCorrection.reason.trim().length < 3) return toast.error('Alasan koreksi minimal 3 karakter');
@@ -172,7 +201,7 @@ const KoreksiOperasional = () => {
                 <button disabled={!row.correctable || Boolean(busy)} onClick={() => { setReceiptCorrection(row); setReceiptReason(''); }} className="px-4 py-2 rounded-lg text-sm border border-[#7f1d1d] text-[#fca5a5] hover:bg-[#7f1d1d]/20 disabled:opacity-40 disabled:cursor-not-allowed">Batalkan Penerimaan</button>
               </div>
               <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-2">
-                {(row.items || []).map((item, index) => <div key={`${item.transactionId}-${index}`} className="rounded-lg border border-[#202a38] bg-[#0b0f17] p-3"><div className="font-medium text-sm">{item.product}</div><div className="text-xs text-[#8b93a1] mt-1">{item.sku || '—'} · {qtyText(item)} · Lokasi {item.receiptLocation || item.stackCode || '—'}</div></div>)}
+                {(row.items || []).map((item, index) => <div key={`${item.transactionId}-${index}`} className="rounded-lg border border-[#202a38] bg-[#0b0f17] p-3"><div className="font-medium text-sm">{item.product}</div><div className="text-xs text-[#8b93a1] mt-1">{item.sku || '—'} · {qtyText(item)} · Lokasi {item.receiptLocation || item.stackCode || '—'}</div>{row.status === 'AKTIF' && Number(item.goodQty) > 0 && <button disabled={Boolean(busy)} onClick={() => openQtyEdit(row, item)} className="mt-2 rounded-lg border border-[#2563eb] px-3 py-2 text-xs text-[#60a5fa]">Edit Kuantitas</button>}</div>)}
               </div>
               {!row.correctable && <div className="mt-3 text-xs text-[#f59e0b]">Tidak dapat dikoreksi otomatis: {row.reason}</div>}
               {row.voidReason && <div className="mt-3 text-xs text-[#8b93a1]">Alasan koreksi: {row.voidReason} · {row.voidedBy || '—'} · {displayDate(row.voidedAt)}</div>}
@@ -196,6 +225,32 @@ const KoreksiOperasional = () => {
           <PaginationControls page={outboundPage} totalItems={filteredOutbound.length} pageSize={pageSize} onChange={setOutboundPage} label="koreksi pengeluaran" />
         </div>
       )}
+
+      {qtyEdit && <div className="fixed inset-0 z-[120] bg-black/75 overflow-y-auto flex items-start sm:items-center justify-center p-4">
+        <div className="card-surface w-full max-w-2xl p-5 space-y-4 border border-[#2563eb]">
+          <h2 className="text-xl font-bold">Edit Kuantitas Penerimaan</h2>
+          <div className="text-sm">{qtyEdit.row.ref} · {qtyEdit.item.sku} · {displayDate(qtyEdit.row.time)}</div>
+          <div className="text-sm">Sebelumnya: {formatNum(Number(qtyEdit.item.goodQty))} {qtyEdit.item.unit}</div>
+          <label className="block text-sm">Kuantitas benar
+            <input disabled={Boolean(busy)} type="number" min="0.000001" step="any" value={qtyEdit.newQty} onChange={e => {setQtyEdit({...qtyEdit, newQty:e.target.value});setQtyPreview(null);}} className="block w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg p-3 mt-1"/>
+          </label>
+          <div className="text-sm">Selisih: {formatNum(Number(qtyEdit.newQty || 0) - Number(qtyEdit.item.goodQty))} {qtyEdit.item.unit} · Kuantum baru: {formatNum(Number(qtyEdit.newQty || 0) * Number(qtyEdit.item.weight || 0))}</div>
+          <label className="flex gap-2 text-sm"><input type="checkbox" disabled={Boolean(busy)} checked={qtyEdit.correctDocumentQty} onChange={e => {setQtyEdit({...qtyEdit, correctDocumentQty:e.target.checked});setQtyPreview(null);}}/> Koreksi juga kuantitas dokumen PO/TM apabila seluruh penerimaan berasal dari transaksi ini</label>
+          <textarea disabled={Boolean(busy)} rows={3} placeholder="Alasan koreksi wajib" value={qtyEdit.reason} onChange={e=>setQtyEdit({...qtyEdit,reason:e.target.value})} className="w-full bg-[#0b0f17] border border-[#242f3d] rounded-lg p-3"/>
+          {qtyPreview && <div className="rounded-lg border border-[#242f3d] p-3 text-sm space-y-2">
+            <div className={qtyPreview.allowed ? 'text-green-400' : 'text-amber-400'}>{qtyPreview.allowed ? 'Validasi lolos' : 'Koreksi tidak aman — tidak akan disimpan'}</div>
+            <div>Stok produk: {formatNum(qtyPreview.stock)} → {formatNum(qtyPreview.stockAfter)}</div>
+            <div>Tumpukan {qtyPreview.stackCode}: {formatNum(qtyPreview.stackQty)} → {formatNum(qtyPreview.stackAfter)}</div>
+            <div>Lot telah terpakai: {formatNum(qtyPreview.lotUsed)}</div>
+            {(qtyPreview.errors || []).map((message,index)=><div key={index} className="text-amber-400">{message}</div>)}
+          </div>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button disabled={Boolean(busy)} onClick={()=>{setQtyEdit(null);setQtyPreview(null);}} className="px-4 py-2 border rounded-lg">Batal</button>
+            <button disabled={Boolean(busy)} onClick={()=>runQtyEdit(false)} className="px-4 py-2 border rounded-lg">Simulasi</button>
+            <button disabled={Boolean(busy) || !qtyPreview?.allowed || qtyEdit.reason.trim().length < 3} onClick={()=>runQtyEdit(true)} className="btn-primary px-4 py-2 rounded-lg disabled:opacity-40">Simpan Koreksi</button>
+          </div>
+        </div>
+      </div>}
 
       {receiptCorrection && <div className="fixed inset-0 z-[120] bg-black/75 overflow-y-auto flex items-start sm:items-center justify-center p-4 sm:p-6">
         <div className="card-surface w-full max-w-2xl p-5 sm:p-6 border border-[#7f1d1d] shadow-2xl">
@@ -236,7 +291,7 @@ const KoreksiOperasional = () => {
         </div>
       </div>}
 
-      {outboundCorrection && <div className="card-surface p-5 border border-[#1d4ed8]">
+      {tab === 'outbound' && outboundCorrection && <div className="card-surface p-5 border border-[#1d4ed8]">
         <h2 className="font-display text-xl font-bold">Koreksi Metadata Pengeluaran</h2>
         <p className="text-sm text-[#8b93a1] mt-1">Tidak mengubah kuantum, produk, tumpukan, atau dokumen sumber. Perubahan akan diterapkan ke Pengeluaran, Surat Jalan, dan transaksi keluar.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4"><input value={outboundCorrection.party} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, party: e.target.value })} placeholder="Penerima barang" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.polisi} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, polisi: e.target.value })} placeholder="Nomor polisi" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.pengambil} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, pengambil: e.target.value })} placeholder="Sopir / pengambil" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /><input value={outboundCorrection.keterangan} onChange={(e) => setOutboundCorrection({ ...outboundCorrection, keterangan: e.target.value })} placeholder="Keterangan dokumen" className="bg-[#0b0f17] border border-[#242f3d] rounded-lg px-3 py-2.5" /></div>
