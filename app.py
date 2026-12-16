@@ -186,6 +186,11 @@ async def hardened_lifespan(application):
             await reconcile_requested_stock()
         except Exception:
             logging.getLogger(__name__).exception('SPHP stock reconciliation aborted; no partial write committed')
+        try:
+            from backend.reconcile_rebag_susut_20261216 import reconcile_rebag_susut
+            await reconcile_rebag_susut()
+        except Exception:
+            logging.getLogger(__name__).exception('Historical TM and shrinkage reconciliation aborted; no partial write committed')
         yield
 
 
