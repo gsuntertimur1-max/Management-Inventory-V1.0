@@ -442,8 +442,6 @@ def _sj_detail_top(sj: dict, content_width: float) -> float:
     y -= 6.5 * mm
     y -= 8 * mm
 
-    if sj.get("gst_package"):
-        y -= 5 * mm
     penerima = str(sj.get("penerima") or "-")
     penerima_lines = _sj_wrap(penerima, "Helvetica", 8.0, content_width - 27 * mm)[:3]
     y -= (10 + max(0, len(penerima_lines) - 1) * 3.8) * mm
@@ -499,114 +497,33 @@ def _sj_paginate(grouped: OrderedDict, product_width: float, max_detail_height: 
     return pages
 
 
-def _draw_sj_half(
-    c: canvas.Canvas,
-    sj: dict,
-    items_by_doc: list[tuple[str, list[dict]]],
-    warehouse_head: str,
-    signature_data: bytes,
-    x0: float,
-    page_no: int,
-    total_pages: int,
-    show_signature: bool = True,
-):
-    page_w, page_h = landscape(A4)
-    half_w = page_w / 2
-    left = x0 + 4.5 * mm
-    right = x0 + half_w - 4.5 * mm
-    width = right - left
+def _draw_gst_summary(c, sj, left, right, y):
+    package = sj["gst_package"]
+    # One product can be picked from several stacks. Count its ID only once.
+    products = set(package.get("perPackage") or {})
+    if not products:
+        products = {item.get("productId") or item.get("sku") or item.get("name")
+                    for item in sj.get("items", [])} - {None, ""}
+    count = package["count"]
     center = (left + right) / 2
-    header_y = page_h - 10.2 * mm
-
-    # Logo BULOG berwarna sejajar dengan identitas Kanwil.
-    if LOGO.exists():
-        c.drawImage(
-            str(LOGO),
-            left,
-            header_y - 2.2 * mm,
-            width=24 * mm,
-            height=7.2 * mm,
-            preserveAspectRatio=True,
-            mask="auto",
-        )
-
+    top = y + 2 * mm
+    c.setFillColor(colors.HexColor("#EEEEEE"))
+    c.rect(left, top - 8 * mm, right - left, 8 * mm, fill=1, stroke=0)
     c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 7.4)
-    c.drawString(left + 28 * mm, header_y, "09001 - Kanwil DKI Jakarta dan Banten")
-    y = header_y - 8 * mm
+    c.setFont("Helvetica-Bold", 8)
+    c.drawCentredString((left + center) / 2, top - 5.1 * mm, "Jumlah Jenis Komoditi")
+    c.drawCentredString((center + right) / 2, top - 5.1 * mm, "Jumlah Paket")
+    bottom = top - 20 * mm
+    c.setFont("Helvetica-Bold", 11)
+    c.drawCentredString((left + center) / 2, bottom + 4.5 * mm, f"{len(products)} jenis")
+    c.drawCentredString((center + right) / 2, bottom + 4.5 * mm, f"{count:,} paket".replace(",", "."))
+    c.line(center, top, center, bottom)
+    c.line(left, bottom, right, bottom)
+    return bottom
 
-    c.setFont("Helvetica-Bold", 14)
-    c.drawCentredString(center, y, "SURAT JALAN")
-    y -= 2.8 * mm
-    c.setFillColor(colors.HexColor("#BDBDBD"))
-    c.rect(left, y - 2.4 * mm, width, 3.1 * mm, fill=1, stroke=0)
-    c.setFillColor(colors.black)
-    y -= 6.5 * mm
 
-    c.setFont("Helvetica", 8)
-    c.drawCentredString(center, y, str(sj.get("no") or sj.get("ref") or "-"))
-    c.setFont("Helvetica", 5.2)
-    c.drawRightString(right, y, f"Hal. {page_no}/{total_pages}")
-    y -= 8 * mm
-
-    c.setFont("Helvetica-Bold", 7.5)
-    if package := sj.get("gst_package"):
-        c.drawString(left, y, f"GST I  |  {package['count']} paket  |  {package['name']}")
-        y -= 5 * mm
-    c.drawString(left, y, "Penerima")
-    c.setFont("Helvetica", 7.5)
-    c.drawString(left + 21 * mm, y, ":")
-    penerima = str(sj.get("penerima") or "-")
-    penerima_lines = _sj_wrap(penerima, "Helvetica", 8.0, width - 27 * mm)[:3]
-    c.setFont("Helvetica", 8)
-    penerima_y = y
-    for line in penerima_lines:
-        c.drawString(left + 25 * mm, penerima_y, line)
-        penerima_y -= 3.8 * mm
-    y -= (10 + max(0, len(penerima_lines) - 1) * 3.8) * mm
-
-    c.setFont("Helvetica-Bold", 7.3)
-    c.drawString(left, y, "Gudang Asal :")
-    c.drawString(right - 31 * mm, y, "Unit Gudang :")
-    y -= 5 * mm
-    warehouse_name = "KOMPLEKS GUDANG SUNTER TIMUR I & II"
-    wh_font = 7.5
-    while wh_font > 6.2 and stringWidth(warehouse_name, "Helvetica-Bold", wh_font) > (width - 35 * mm):
-        wh_font -= 0.2
-    c.setFont("Helvetica-Bold", wh_font)
-    c.drawString(left, y, warehouse_name)
-    c.setFont("Helvetica-Bold", 7.7)
-    c.drawCentredString(right - 10 * mm, y, _sj_unit_codes(sj))
-    y -= 9 * mm
-
-    # Daftar seluruh dokumen sumber pada setiap copy/page.
-    documents = [str(value or "").strip() for value in (sj.get("documents") or [sj.get("ref", "")]) if str(value or "").strip()]
-    date_x = right - 37 * mm
-    c.setFont("Helvetica-Bold", 7.2)
-    c.drawString(left, y, "Dokumen Sumber")
-    c.drawString(date_x, y, "Tanggal")
-    y -= 1.6 * mm
-    c.setLineWidth(0.45)
-    c.line(left, y, right, y)
-    y -= 4.2 * mm
-
-    issued = _date(sj.get("issued_at") or sj.get("time"), True)
-    c.setFont("Helvetica", 6.7)
-    for document_no in documents:
-        doc_font = 6.9
-        while doc_font > 5.8 and stringWidth(document_no, "Helvetica", doc_font) > (date_x - left - 3 * mm):
-            doc_font -= 0.2
-        c.setFont("Helvetica", doc_font)
-        c.drawString(left, y, document_no)
-        c.setFont("Helvetica", 6.4)
-        c.drawString(date_x, y, issued)
-        y -= 4.4 * mm
-    if sj.get("process_mo_no"):
-        c.setFont("Helvetica-Bold", 6.7)
-        c.drawString(left, y, f"MO: {sj.get('process_mo_no')} · {_tm_scope_label(sj.get('transfer_scope', ''))}")
-        y -= 4.4 * mm
-    y -= 4.0 * mm
-
+def _draw_sj_products(c, sj, items_by_doc, left, right, y):
+    width = right - left
     # Tabel produk: Produk | Kuantitas (sekunder + sisa primer) | Kuantum fisik.
     product_w = 66 * mm
     qty_w = 31 * mm
@@ -674,6 +591,118 @@ def _draw_sj_half(
             c.drawCentredString(x2 + quantum_w / 2, row_top - 6.7 * mm, physical)
 
             y = row_bottom
+    return y
+
+
+def _draw_sj_half(
+    c: canvas.Canvas,
+    sj: dict,
+    items_by_doc: list[tuple[str, list[dict]]],
+    warehouse_head: str,
+    signature_data: bytes,
+    x0: float,
+    page_no: int,
+    total_pages: int,
+    show_signature: bool = True,
+):
+    page_w, page_h = landscape(A4)
+    half_w = page_w / 2
+    left = x0 + 4.5 * mm
+    right = x0 + half_w - 4.5 * mm
+    width = right - left
+    center = (left + right) / 2
+    header_y = page_h - 10.2 * mm
+
+    # Logo BULOG berwarna sejajar dengan identitas Kanwil.
+    if LOGO.exists():
+        c.drawImage(
+            str(LOGO),
+            left,
+            header_y - 2.2 * mm,
+            width=24 * mm,
+            height=7.2 * mm,
+            preserveAspectRatio=True,
+            mask="auto",
+        )
+
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 7.4)
+    c.drawString(left + 28 * mm, header_y, "09001 - Kanwil DKI Jakarta dan Banten")
+    y = header_y - 8 * mm
+
+    c.setFont("Helvetica-Bold", 14)
+    c.drawCentredString(center, y, "SURAT JALAN")
+    y -= 2.8 * mm
+    c.setFillColor(colors.HexColor("#BDBDBD"))
+    c.rect(left, y - 2.4 * mm, width, 3.1 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.black)
+    y -= 6.5 * mm
+
+    c.setFont("Helvetica", 8)
+    c.drawCentredString(center, y, str(sj.get("no") or sj.get("ref") or "-"))
+    c.setFont("Helvetica", 5.2)
+    c.drawRightString(right, y, f"Hal. {page_no}/{total_pages}")
+    y -= 8 * mm
+
+    c.setFont("Helvetica-Bold", 7.5)
+    c.drawString(left, y, "Penerima")
+    c.setFont("Helvetica", 7.5)
+    c.drawString(left + 21 * mm, y, ":")
+    penerima = str(sj.get("penerima") or "-")
+    penerima_lines = _sj_wrap(penerima, "Helvetica", 8.0, width - 27 * mm)[:3]
+    c.setFont("Helvetica", 8)
+    penerima_y = y
+    for line in penerima_lines:
+        c.drawString(left + 25 * mm, penerima_y, line)
+        penerima_y -= 3.8 * mm
+    y -= (10 + max(0, len(penerima_lines) - 1) * 3.8) * mm
+
+    c.setFont("Helvetica-Bold", 7.3)
+    c.drawString(left, y, "Gudang Asal :")
+    c.drawString(right - 31 * mm, y, "Unit Gudang :")
+    y -= 5 * mm
+    warehouse_name = "KOMPLEKS GUDANG SUNTER TIMUR I & II"
+    wh_font = 7.5
+    while wh_font > 6.2 and stringWidth(warehouse_name, "Helvetica-Bold", wh_font) > (width - 35 * mm):
+        wh_font -= 0.2
+    c.setFont("Helvetica-Bold", wh_font)
+    c.drawString(left, y, warehouse_name)
+    c.setFont("Helvetica-Bold", 7.7)
+    c.drawCentredString(right - 10 * mm, y, _sj_unit_codes(sj))
+    y -= 9 * mm
+
+    # Daftar seluruh dokumen sumber pada setiap copy/page.
+    documents = [str(value or "").strip() for value in (sj.get("documents") or [sj.get("ref", "")]) if str(value or "").strip()]
+    date_x = right - 37 * mm
+    c.setFont("Helvetica-Bold", 7.2)
+    c.drawString(left, y, "Dokumen Sumber")
+    c.drawString(date_x, y, "Tanggal")
+    y -= 1.6 * mm
+    c.setLineWidth(0.45)
+    c.line(left, y, right, y)
+    y -= 4.2 * mm
+
+    issued = _date(sj.get("issued_at") or sj.get("time"), True)
+    c.setFont("Helvetica", 6.7)
+    for document_no in documents:
+        doc_font = 6.9
+        while doc_font > 5.8 and stringWidth(document_no, "Helvetica", doc_font) > (date_x - left - 3 * mm):
+            doc_font -= 0.2
+        c.setFont("Helvetica", doc_font)
+        c.drawString(left, y, document_no)
+        c.setFont("Helvetica", 6.4)
+        c.drawString(date_x, y, issued)
+        y -= 4.4 * mm
+    if sj.get("process_mo_no"):
+        c.setFont("Helvetica-Bold", 6.7)
+        c.drawString(left, y, f"MO: {sj.get('process_mo_no')} · {_tm_scope_label(sj.get('transfer_scope', ''))}")
+        y -= 4.4 * mm
+    y -= 4.0 * mm
+
+    if sj.get("gst_package"):
+        y = _draw_gst_summary(c, sj, left, right, y)
+    else:
+        y = _draw_sj_products(c, sj, items_by_doc, left, right, y)
 
     if show_signature:
         y -= 4.2 * mm
@@ -720,7 +749,8 @@ async def export_surat_jalan_multi_pdf(sj_id: str, user: dict = Depends(get_curr
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
     signature_data = await _warehouse_head_signature_data()
-    grouped = _sj_item_rows(sj)
+    # Package copies always fit on one sheet, regardless of component count.
+    grouped = OrderedDict() if sj.get("gst_package") else _sj_item_rows(sj)
 
     # Layout adaptif:
     # 1) Usahakan seluruh SO/komoditas + tanda tangan muat dalam 1 halaman.
