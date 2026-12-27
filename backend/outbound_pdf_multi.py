@@ -420,6 +420,8 @@ def _sj_quantity_lines(item: dict) -> tuple[str, str]:
 
 def _sj_row_height(item: dict, product_width: float) -> float:
     product_lines = _sj_wrap(str(item.get("name") or ""), "Helvetica-Bold", 7.0, product_width - 4 * mm)
+    if item.get("_gst_component"):
+        return (len(product_lines) * 3.7 + 3.5) * mm
     return max(12 * mm, (len(product_lines) * 3.7 + 4.5) * mm)
 
 
@@ -502,7 +504,7 @@ def _gst_rows(sj):
     rows = OrderedDict()
     for item in sj["items"]:
         key = item.get("productId") or item.get("sku") or item.get("name")
-        row = rows.setdefault(key, {**item, "qty": 0})
+        row = rows.setdefault(key, {**item, "qty": 0, "_gst_component": True})
         row["qty"] += float(item.get("qty") or 0)
     return OrderedDict([(sj.get("ref", ""), list(rows.values()))])
 
