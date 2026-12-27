@@ -433,6 +433,7 @@ const CatatStok = ({ panel = '' }) => {
   const totalBerat = chosen.reduce((a, row) => a + (row.product.weight || 0) * Number(row.qty || 0), 0);
   const totalNilai = chosen.reduce((a, row) => a + (row.product.cost || 0) * Number(row.qty || 0), 0);
   const outboundDocumentRefs = documentRefs.map((item) => item.trim()).filter(Boolean);
+  const packageMemo = directPackage ? soBalances[outboundDocumentRefs[0]?.toUpperCase()] : null;
   const isMultiDocumentOutbound = type === 'KELUAR' && outboundDocumentRefs.length > 1;
   const outboundRefsKey = documentRefs.map((item) => item.trim()).join('|');
   const sourceDocumentForRow = (row) => String(row.documentNo || outboundDocumentRefs[0] || '').trim().toUpperCase();
@@ -703,13 +704,16 @@ const CatatStok = ({ panel = '' }) => {
 
   const submit = async () => {
     if (directPackage) {
-      if (documentRefs.length !== 1 || !soBalances[outboundDocumentRefs[0]?.toUpperCase()]?.exists) {
-        return toast.error('Pilih satu Memo yang sudah terdaftar di Dokumen Pengeluaran');
+      if (documentRefs.length !== 1 || !/^MEMO.+/i.test(outboundDocumentRefs[0] || '')) {
+        return toast.error('Isi satu nomor Memo lengkap untuk pengeluaran paket');
+      }
+      if (packageMemo?.exists && rows.some((row) => row.productId && !soMasterItemFor(row))) {
+        return toast.error('Pilih komoditi yang tercantum pada Memo ini');
       }
       if (!packageName.trim() || !Number.isSafeInteger(Number(packageCount)) || Number(packageCount) <= 0) {
         return toast.error('Isi nama dan jumlah paket bulat positif');
       }
-      if (rows.some((row) => !soMasterItemFor(row) || !Number.isSafeInteger(Number(row.perPackage))
+      if (rows.some((row) => !Number.isSafeInteger(Number(row.perPackage))
         || !Number.isSafeInteger(row.qty) || row.qty <= 0 || !gstOneStack(row.stackCode))) {
         return toast.error('Periksa komoditi Memo, isi per paket dalam satuan utuh dan tumpukan GST I');
       }
@@ -810,6 +814,9 @@ const CatatStok = ({ panel = '' }) => {
         if (total <= 0) {
           toast.error(`Isi Kuantum dokumen total untuk ${group.name} pada ${group.doc}`);
           return;
+        }
+        if (directPackage && group.qty > total) {
+          return toast.error(`Muatan ${group.name} melebihi total Memo ${formatNum(total)} ${group.unit}`);
         }
         if (masterItem && group.qty > Number(masterItem.remainingQty || 0) + 1e-9) {
           toast.error(`Sisa ${group.doc} untuk ${group.name} hanya ${formatNum(masterItem.remainingQty || 0)} ${group.unit}`);
@@ -1091,7 +1098,10 @@ const CatatStok = ({ panel = '' }) => {
                   <button type="button" disabled={directPackage} onClick={() => { setDocumentRefs((prev) => [...prev, '']); setDocumentParties((prev) => [...prev, '']); }} className="text-xs text-[#60a5fa]">+ Tambah dokumen</button>
                 </div>
                 {documentRefs.map((doc, index) => <div key={index} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 mt-2">
-                  <input value={doc} onChange={(e) => { const next = [...documentRefs]; next[index] = e.target.value; setDocumentRefs(next); if (directPackage) { setDocumentParties(['']); setRows([emptyRow()]); } }} placeholder={documentType === 'SO' ? 'SO/xxxx/mm/09001' : `${documentType}/...`} className="min-w-0 flex-1 bg-[#0b0f17] border border-[#59431f] rounded-lg px-3 py-2.5 text-sm" />
+                  <input value={doc} onChange={(e) => { const next = [...documentRefs]; next[index] = e.target.value; setDocumentRefs(next); if (directPackage) {
+                    if (packageMemo?.exists) setDocumentParties(['']);
+                    setRows((prev) => prev.map((row) => ({ ...row, documentNo: '', documentQty: '' })));
+                  } }} placeholder={documentType === 'SO' ? 'SO/xxxx/mm/09001' : `${documentType}/...`} className="min-w-0 flex-1 bg-[#0b0f17] border border-[#59431f] rounded-lg px-3 py-2.5 text-sm" />
                   <AutoSuggestInput value={documentParties[index] || ''} onChange={(value) => { const next = [...documentParties]; next[index] = value; setDocumentParties(next); }} suggestions={recipientSuggestions} placeholder={`Penerima / Tujuan ${documentType} ini`} className="w-full min-w-0 bg-[#0b0f17] border border-[#294263] rounded-lg px-3 py-2.5 text-sm" />
                   {documentRefs.length > 1 && <button type="button" onClick={() => { const removed = doc.trim(); setDocumentRefs((prev) => prev.filter((_, i) => i !== index)); setDocumentParties((prev) => prev.filter((_, i) => i !== index)); if (removed) setRows((prev) => prev.map((row) => row.documentNo === removed ? { ...row, documentNo: '' } : row)); }} className="px-3 rounded-lg border border-[#59431f] text-[#f59e0b]">×</button>}
                 </div>)}
@@ -1109,7 +1119,9 @@ const CatatStok = ({ panel = '' }) => {
                 ...row, perPackage: '', soTakeMode: 'PARTIAL', inputMode: 'QTY', qty: 0, inputValue: '',
                 stackCode: gstOneStack(row.stackCode) ? row.stackCode : '', fefoExceptionReason: '',
               })));
-              setDocumentParties(documentRefs.map((doc) => soBalances[doc.trim().toUpperCase()]?.party || ''));
+              setDocumentParties((prev) => documentRefs.map((doc, i) =>
+                soBalances[doc.trim().toUpperCase()]?.party || (consignmentDestination ? '' : prev[i]) || ''
+              ));
             } else {
               setDocumentParties((prev) => prev.map(() => destination));
             } }} className="w-full bg-[#0b0f17] border border-[#2b3b52] rounded-lg px-3 py-2.5 text-sm">{documentType === 'MEMO' && <option disabled={documentRefs.length !== 1} value="PAKET_GST1">Paket langsung GST I</option>}<option value="BAZAR">Gudang Bazar</option><option value="ECOMMERCE">Gudang E-commerce</option><option value="PEMINJAMAN">Peminjaman</option><option value="LAINNYA">Keperluan lain</option></select></div>
@@ -1120,7 +1132,11 @@ const CatatStok = ({ panel = '' }) => {
               <label className="text-xs">Jumlah paket untuk kendaraan ini
                 <input className="mt-1 w-full rounded-lg border border-[#2b3b52] bg-[#0b0f17] p-2" type="number" min="1" step="1" value={packageCount} onChange={(e) => setPackageCount(e.target.value)} />
               </label>
-              <p className="text-xs text-[#93c5fd]">Gunakan satu Memo terdaftar. Isi jumlah tiap komoditi per paket. Stok GBB 17–20 berkurang saat muat selesai. Tautkan SO pada Memo ini setelahnya.</p>
+              <p className="text-xs text-[#93c5fd]">{packageMemo?.exists === false
+                ? 'Memo baru akan terdaftar saat antrean dibuat. Isi total tiap komoditi sesuai Memo, termasuk bagian yang akan dimuat nanti.'
+                : packageMemo?.exists ? 'Memo terdaftar. Jumlah muat dibatasi sisa masing-masing komoditi.'
+                : 'Masukkan satu nomor Memo baru atau terdaftar beserta penerima.'}
+                {' '}Stok GST I berkurang saat muat selesai. SO dapat ditautkan kemudian.</p>
             </> : <div><label className="text-xs text-[#93c5fd] block mb-1">Tumpukan tujuan Unit 18</label><select value={consignmentZone} onChange={(e) => setConsignmentZone(e.target.value)} disabled={!consignmentDestination} className="w-full bg-[#0b0f17] border border-[#2b3b52] rounded-lg px-3 py-2.5 text-sm disabled:opacity-50"><option value="">{consignmentDestination ? 'Pilih tumpukan tujuan...' : 'Tidak diperlukan'}</option>{consignmentZoneOptions.map((zone) => <option key={zone} value={zone}>{zone}</option>)}</select>{consignmentDestination && <div className="text-[10px] text-[#8fb8ef] mt-1">Area: {consignmentAreaLabel(consignmentDestination)}</div>}</div>}</div>}
             </div>
           )}
@@ -1198,7 +1214,7 @@ const CatatStok = ({ panel = '' }) => {
                       const mode = row.inputMode || 'QTY';
                       const totalQty = Number(master?.orderedQty ?? row.documentQty ?? 0);
                       const totalDisplay = totalQty > 0 ? (mode === 'WEIGHT' ? totalWeight(totalQty, product) : totalQty) : '';
-                      const totalLabel = mode === 'WEIGHT' ? 'Kuantum dokumen total (kg)' : `Kuantum dokumen total (${product.unit})`;
+                      const totalLabel = directPackage ? `Total Memo (${product.unit})` : mode === 'WEIGHT' ? 'Kuantum dokumen total (kg)' : `Kuantum dokumen total (${product.unit})`;
                       return <div className="mt-2 pt-2 border-t border-[#1f2937]">
                         {!directPackage && <div className="grid grid-cols-2 gap-1 mb-2">
                           <button type="button" onClick={() => setSoTakeMode(index, 'ALL')} className={`rounded px-2 py-1.5 text-[10px] border ${row.soTakeMode === 'ALL' ? 'border-[#22c55e] bg-[#14532d]/20 text-[#86efac]' : 'border-[#374151] text-[#9ca3af]'}`}>Ambil Semua</button>
@@ -1209,9 +1225,15 @@ const CatatStok = ({ panel = '' }) => {
                           : <>
                             <label className="text-[9px] text-[#fbbf24] mb-1 block">{totalLabel}</label>
                             <input type="number" min="0.01" step="any" disabled={Boolean(master)} value={totalDisplay} onChange={(e) => setSoDocumentTotal(index, quantityFromInput(e.target.value, mode, product))} placeholder="Total pada dokumen, bukan jumlah muat" className="w-full bg-[#160f05] border border-[#78350f] rounded px-2 py-1.5 text-[10px] text-[#fde68a] disabled:opacity-70" />
+                            {directPackage && packageMemo?.exists === false && !legacy && row.qty > 0 && (
+                              <button type="button" className="mt-1 text-[10px] text-[#93c5fd] underline"
+                                onClick={() => setSoDocumentTotal(index, rows.filter((item) => item.productId === row.productId).reduce((sum, item) => sum + item.qty, 0))}>
+                                Isi total sesuai muatan ini
+                              </button>
+                            )}
                           </>
                         }
-                        {master ? <div className="mt-1 text-[9px] text-[#86efac]">Selesai {formatNum(master.completedQty)} · Reservasi {formatNum(master.reservedQty)} · Sisa {formatNum(master.remainingQty)} {product.unit}{mode === 'WEIGHT' ? ` · ${formatNum(totalWeight(master.remainingQty, product))} kg` : ''}</div> : legacy && Number(legacy.completedQty || 0) + Number(legacy.reservedQty || 0) > 0 ? <div className="mt-1 text-[9px] text-[#fbbf24]">Dokumen lama: sudah tercatat {formatNum(Number(legacy.completedQty || 0) + Number(legacy.reservedQty || 0))} {product.unit}. Isi total dokumen asli untuk melanjutkan.</div> : row.soTakeMode !== 'ALL' ? <div className="mt-1 text-[9px] text-[#8b93a1]">Ambil Sebagian membutuhkan total dokumen dan jumlah yang dimuat saat ini.</div> : null}
+                        {master ? <div className="mt-1 text-[9px] text-[#86efac]">Selesai {formatNum(master.completedQty)} · Reservasi {formatNum(master.reservedQty)} · Sisa {formatNum(master.remainingQty)} {product.unit}{mode === 'WEIGHT' ? ` · ${formatNum(totalWeight(master.remainingQty, product))} kg` : ''}</div> : legacy && Number(legacy.completedQty || 0) + Number(legacy.reservedQty || 0) > 0 ? <div className="mt-1 text-[9px] text-[#fbbf24]">Dokumen lama: sudah tercatat {formatNum(Number(legacy.completedQty || 0) + Number(legacy.reservedQty || 0))} {product.unit}. Isi total dokumen asli untuk melanjutkan.</div> : row.soTakeMode !== 'ALL' ? <div className="mt-1 text-[9px] text-[#8b93a1]">{directPackage ? 'Isi total komoditi untuk seluruh Memo, dalam satuan primer.' : 'Ambil Sebagian membutuhkan total dokumen dan jumlah yang dimuat saat ini.'}</div> : null}
                       </div>;
                     })()}
                   </div>}

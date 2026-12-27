@@ -109,7 +109,10 @@ async def _gst_package(body, refs):
             raise HTTPException(400, "Isi paket harus berupa satuan primer utuh")
         totals[item.productId] += item.qty
     for product_id, qty in totals.items():
-        if qty > remaining.get(product_id, 0):
+        # New Memos use _prepare_so_documents under the same locks as regular
+        # loads. It checks original totals, prior usage and active reservations.
+        # Registered Memos must never gain extra products through package entry.
+        if memo["exists"] and qty > remaining.get(product_id, 0):
             raise HTTPException(409, "Komoditi tidak terdaftar atau sisa Memo tidak cukup untuk paket")
         if qty % body.packageCount:
             raise HTTPException(400, "Jumlah komoditi harus terbagi rata ke seluruh paket")
