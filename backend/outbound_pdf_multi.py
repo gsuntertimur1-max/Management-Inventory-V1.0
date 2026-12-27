@@ -497,29 +497,55 @@ def _sj_paginate(grouped: OrderedDict, product_width: float, max_detail_height: 
     return pages
 
 
-def _draw_gst_summary(c, sj, left, right, y):
+def _gst_rows(sj):
+    # The SJ belongs to one vehicle. Never use the Memo total or add up package counts.
+    rows = OrderedDict()
+    for item in sj["items"]:
+        key = item.get("productId") or item.get("sku") or item.get("name")
+        row = rows.setdefault(key, {**item, "qty": 0})
+        row["qty"] += float(item.get("qty") or 0)
+    return OrderedDict([(sj.get("ref", ""), list(rows.values()))])
+
+
+def _draw_gst_summary(c, sj, items_by_doc, left, right, y):
     package = sj["gst_package"]
-    # One product can be picked from several stacks. Count its ID only once.
-    products = set(package.get("perPackage") or {})
-    if not products:
-        products = {item.get("productId") or item.get("sku") or item.get("name")
-                    for item in sj.get("items", [])} - {None, ""}
     count = package["count"]
-    center = (left + right) / 2
-    top = y + 2 * mm
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(left, y - 2 * mm, "Jumlah paket kendaraan ini")
+    c.drawRightString(right, y - 2 * mm, f"{count:,} paket".replace(",", "."))
+    y -= 6 * mm
+    if not items_by_doc:
+        return y
+    x1 = left + 80 * mm
+    x2 = x1 + 26 * mm
     c.setFillColor(colors.HexColor("#EEEEEE"))
-    c.rect(left, top - 8 * mm, right - left, 8 * mm, fill=1, stroke=0)
+    c.rect(left, y - 7 * mm, right - left, 7 * mm, fill=1, stroke=0)
     c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 8)
-    c.drawCentredString((left + center) / 2, top - 5.1 * mm, "Jumlah Jenis Komoditi")
-    c.drawCentredString((center + right) / 2, top - 5.1 * mm, "Jumlah Paket")
-    bottom = top - 20 * mm
-    c.setFont("Helvetica-Bold", 11)
-    c.drawCentredString((left + center) / 2, bottom + 4.5 * mm, f"{len(products)} jenis")
-    c.drawCentredString((center + right) / 2, bottom + 4.5 * mm, f"{count:,} paket".replace(",", "."))
-    c.line(center, top, center, bottom)
-    c.line(left, bottom, right, bottom)
-    return bottom
+    c.setFont("Helvetica-Bold", 7.5)
+    c.drawString(left + 2 * mm, y - 4.6 * mm, "Komoditi")
+    c.drawCentredString((x1 + x2) / 2, y - 4.6 * mm, "Isi per paket")
+    c.drawCentredString((x2 + right) / 2, y - 4.6 * mm, "Jumlah muat")
+    y -= 7 * mm
+    for _, rows in items_by_doc:
+        for item in rows:
+            height = _sj_row_height(item, x1 - left)
+            lines = _sj_wrap(str(item.get("name") or "-"), "Helvetica-Bold", 7, x1 - left - 4 * mm)
+            baseline = y - height / 2 - 1 * mm
+            c.setFont("Helvetica-Bold", 7)
+            for index, line in enumerate(lines):
+                c.drawString(left + 2 * mm, baseline + ((len(lines) - 1) / 2 - index) * 3.7 * mm, line)
+            unit = str(item.get("unit") or "unit")
+            per = (package.get("perPackage") or {}).get(item.get("productId"))
+            if per is None and count:
+                per = item["qty"] / count
+            c.setFont("Helvetica", 7.5)
+            c.drawCentredString((x1 + x2) / 2, baseline, f"{_num(per)} {unit}" if per is not None else "-")
+            c.setFont("Helvetica-Bold", 7.5)
+            c.drawCentredString((x2 + right) / 2, baseline, f"{_num(item['qty'])} {unit}")
+            y -= height
+            c.setLineWidth(0.3)
+            c.line(left, y, right, y)
+    return y
 
 
 def _draw_sj_products(c, sj, items_by_doc, left, right, y):
@@ -700,7 +726,7 @@ def _draw_sj_half(
     y -= 4.0 * mm
 
     if sj.get("gst_package"):
-        y = _draw_gst_summary(c, sj, left, right, y)
+        y = _draw_gst_summary(c, sj, items_by_doc, left, right, y)
     else:
         y = _draw_sj_products(c, sj, items_by_doc, left, right, y)
 
@@ -749,8 +775,7 @@ async def export_surat_jalan_multi_pdf(sj_id: str, user: dict = Depends(get_curr
     settings = await db.settings.find_one({"_id": "app"}, {"_id": 0}) or {}
     warehouse_head = settings.get("warehouseHead") or "Irsa Maulian Nugraha"
     signature_data = await _warehouse_head_signature_data()
-    # Package copies always fit on one sheet, regardless of component count.
-    grouped = OrderedDict() if sj.get("gst_package") else _sj_item_rows(sj)
+    grouped = _gst_rows(sj) if sj.get("gst_package") else _sj_item_rows(sj)
 
     # Layout adaptif:
     # 1) Usahakan seluruh SO/komoditas + tanda tangan muat dalam 1 halaman.
@@ -760,9 +785,12 @@ async def export_surat_jalan_multi_pdf(sj_id: str, user: dict = Depends(get_curr
     page_w, page_h = landscape(A4)
     half_w = page_w / 2
     content_width = half_w - 9 * mm
-    product_width = 66 * mm
+    product_width = (80 if sj.get("gst_package") else 66) * mm
 
     detail_top = _sj_detail_top(sj, content_width)
+    if sj.get("gst_package"):
+        # 13 mm package header replaces 4.6 mm heading + 5.5 mm document band.
+        detail_top -= 3 * mm
 
     # Batas bawah area produk dihitung dari geometri aktual.
     # Dengan tanda tangan, produk harus berhenti sekitar 49 mm agar catatan,
