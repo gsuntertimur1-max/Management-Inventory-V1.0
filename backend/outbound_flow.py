@@ -5,7 +5,7 @@ import random
 from typing import List, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.server import (
     db,
@@ -69,7 +69,9 @@ class OutboundCreateInput(BaseModel):
     # party tetap dipertahankan sebagai ringkasan kendaraan/kompatibilitas data lama.
     documentParties: dict[str, str] = Field(default_factory=dict)
     requestDocument: str = ""
-    dispatchPurpose: Literal["BAZAR", "ECOMMERCE", "PEMINJAMAN", "LAINNYA"] = "LAINNYA"
+    dispatchPurpose: Literal["BAZAR", "ECOMMERCE", "PEMINJAMAN", "LAINNYA", "PAKET_GST1"] = "LAINNYA"
+    packageCount: int = Field(default=0, ge=0, strict=True)
+    packageName: str = Field(default="", max_length=28)
     consignmentDestination: str = ""
     consignmentZone: str = ""
     weighingForm: bool = False
@@ -79,6 +81,42 @@ class OutboundCreateInput(BaseModel):
     # Kosong memakai pengaturan master produk. PENGAMBIL berarti ditagihkan,
     # TERMAKSUK berarti biaya sudah melekat pada SO/harga dokumen.
     loadingFeeChargeMode: Literal["", "PENGAMBIL", "TERMASUK"] = ""
+
+    @model_validator(mode="after")
+    def validate_package(self):
+        if self.dispatchPurpose == "PAKET_GST1":
+            if self.documentType != "MEMO" or self.kondisi != "BAIK" or self.consignmentDestination or self.consignmentZone:
+                raise ValueError("Paket GST I wajib melalui Memo stok baik tanpa tujuan konsinyasi")
+            if not self.packageCount or not self.packageName.strip() or not self.packageName.isprintable():
+                raise ValueError("Nama dan jumlah paket GST I wajib diisi")
+        elif self.packageCount or self.packageName:
+            raise ValueError("Data paket hanya untuk pengeluaran paket GST I")
+        return self
+
+
+async def _gst_package(body, refs):
+    if body.dispatchPurpose != "PAKET_GST1":
+        return {}
+    if len(refs) != 1:
+        raise HTTPException(400, "Gunakan satu Memo per pengeluaran paket GST I")
+    memo = await _so_balance(refs[0])
+    remaining = {item["productId"]: item["remainingQty"] for item in memo["items"]}
+    totals = defaultdict(float)
+    for item in body.items:
+        if not re.fullmatch(r"(17|18|19|20)/[ABC]0[1-4]", item.stackCode.strip().upper()):
+            raise HTTPException(400, "Pilih tumpukan gudang utama GST I (GBB 17–20)")
+        if not item.qty.is_integer():
+            raise HTTPException(400, "Isi paket harus berupa satuan primer utuh")
+        totals[item.productId] += item.qty
+    for product_id, qty in totals.items():
+        if qty > remaining.get(product_id, 0):
+            raise HTTPException(409, "Komoditi tidak terdaftar atau sisa Memo tidak cukup untuk paket")
+        if qty % body.packageCount:
+            raise HTTPException(400, "Jumlah komoditi harus terbagi rata ke seluruh paket")
+    return {"gst_package": {
+        "count": body.packageCount, "name": body.packageName.strip(),
+        "perPackage": {key: int(qty / body.packageCount) for key, qty in totals.items()},
+    }}
 
 
 class LoadingFeePaymentInput(BaseModel):
@@ -1110,6 +1148,7 @@ async def create_outbound_load(body: OutboundCreateInput, user: dict = Depends(r
     if not refs:
         raise HTTPException(status_code=400, detail=f"Nomor dokumen {body.documentType} wajib diisi")
 
+    package_fields = await _gst_package(body, refs)
     supplied_parties = {
         _doc_key(key): str(value or "").strip()
         for key, value in (body.documentParties or {}).items()
@@ -1346,6 +1385,7 @@ async def create_outbound_load(body: OutboundCreateInput, user: dict = Depends(r
         "transfer_scope": body.transferScope if body.documentType == "TM" else "",
         "process_mo_no": process_mo_no,
         "request_document": body.requestDocument.strip(),
+        **package_fields,
         "dispatch_purpose": body.dispatchPurpose if body.documentType in {"MEMO", "ND"} else "",
         "consignment_destination": body.consignmentDestination.strip(),
         "consignment_zone": consignment_zone,
@@ -1500,6 +1540,8 @@ async def edit_outbound_load(load_id: str, body: OutboundEditInput, user: dict =
     load = await db.outbound_loads.find_one({"id": load_id}, {"_id": 0})
     if not load:
         raise HTTPException(status_code=404, detail="Data pemuatan tidak ditemukan")
+    if load.get("gst_package"):
+        raise HTTPException(409, "Untuk mengubah komposisi paket, batalkan antrean lalu buat ulang dari Memo")
     if load.get("status") != "Menunggu":
         raise HTTPException(status_code=400, detail="Pengeluaran hanya dapat diedit saat masih menunggu pemuatan")
 
@@ -1900,6 +1942,7 @@ async def complete_outbound_load(load_id: str, body: LoadingCompletionInput | No
                 "transfer_scope": load.get("transfer_scope", ""),
                 "process_mo_no": load.get("process_mo_no", ""),
                 "parent_document": "",
+                **({"gst_package": load["gst_package"]} if load.get("gst_package") else {}),
                 "request_document": load.get("request_document", ""),
                 "consignment_destination": load.get("consignment_destination", ""),
                 "consignment_zone": load.get("consignment_zone", ""),
@@ -1938,6 +1981,7 @@ async def complete_outbound_load(load_id: str, body: LoadingCompletionInput | No
             "document_type": load.get("document_type", "SO"),
             "transfer_scope": load.get("transfer_scope", ""),
             "process_mo_no": load.get("process_mo_no", ""),
+            **({"gst_package": load["gst_package"]} if load.get("gst_package") else {}),
             "request_document": load.get("request_document", ""),
             "consignment_destination": load.get("consignment_destination", ""),
             "consignment_zone": load.get("consignment_zone", ""),

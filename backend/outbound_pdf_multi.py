@@ -156,6 +156,9 @@ async def export_bon_muat_multi_pdf(load_id: str, user: dict = Depends(get_curre
         fields_preview.append(("Cakupan TM", _tm_scope_label(load.get("transfer_scope", ""))))
     if load.get("process_mo_no"):
         fields_preview.append(("Nomor MO", load.get("process_mo_no")))
+    if package := load.get("gst_package"):
+        fields_preview.append(("Paket GST I", f"{package['count']} x {package['name']}"))
+        content_height_mm += 6
     fields_preview.extend([
         ("Tujuan", load.get("party", "-")),
         ("No Polisi", load.get("polisi", "-")),
@@ -439,6 +442,8 @@ def _sj_detail_top(sj: dict, content_width: float) -> float:
     y -= 6.5 * mm
     y -= 8 * mm
 
+    if sj.get("gst_package"):
+        y -= 5 * mm
     penerima = str(sj.get("penerima") or "-")
     penerima_lines = _sj_wrap(penerima, "Helvetica", 8.0, content_width - 27 * mm)[:3]
     y -= (10 + max(0, len(penerima_lines) - 1) * 3.8) * mm
@@ -545,6 +550,9 @@ def _draw_sj_half(
     y -= 8 * mm
 
     c.setFont("Helvetica-Bold", 7.5)
+    if package := sj.get("gst_package"):
+        c.drawString(left, y, f"GST I  |  {package['count']} paket  |  {package['name']}")
+        y -= 5 * mm
     c.drawString(left, y, "Penerima")
     c.setFont("Helvetica", 7.5)
     c.drawString(left + 21 * mm, y, ":")
