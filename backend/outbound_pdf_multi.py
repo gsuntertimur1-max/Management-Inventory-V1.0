@@ -18,14 +18,11 @@ router = APIRouter(prefix="/api")
 
 
 def _pdf_response(buffer: io.BytesIO, filename: str) -> StreamingResponse:
-    # The PDF is finalized in memory. Send one chunk instead of yielding
-    # binary data line by line through the thread pool.
-    payload = buffer.getvalue()
+    buffer.seek(0)
     return StreamingResponse(
-        iter([payload]),
+        buffer,
         media_type="application/pdf",
         headers={
-            "Content-Length": str(len(payload)),
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
             "Pragma": "no-cache",
